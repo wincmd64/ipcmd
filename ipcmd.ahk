@@ -29,7 +29,7 @@ Command0=mstsc.exe /v:%HostName%
 Caption1=Computer Management
 Command1=cmd.exe /c "compmgmt.msc /computer:%HostName%"
 Caption2=Edit hosts
-Command2=cmd.exe /c edit "\\%HostName%\C$\Windows\System32\drivers\etc\hosts" || pause
+Command2=cmd.exe /c where /q edit.exe && edit.exe "\\%HostName%\C$\Windows\System32\drivers\etc\hosts" || notepad.exe "\\%HostName%\C$\Windows\System32\drivers\etc\hosts"
 Caption3=Run CMD
 Command3=cmd.exe /k %PsExec% -s \\%HostName% cmd
 )'
