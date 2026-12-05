@@ -1,1 +1,1 @@
-<img width="2000" height="480" alt="banner" src="https://github.com/user-attachments/assets/cfae68ba-804c-4b1e-9dec-c3555e85d853" />
+<img width="1774" height="887" alt="Неоновая сеть IP Commander" src="https://github.com/user-attachments/assets/dd73841c-da66-4d0f-aca1-1356254633f0" />
