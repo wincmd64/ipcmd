@@ -1,4 +1,4 @@
-**<b>English</b> | <a href="README.ru.md">Русский</a>**
+**<a href="README.md">English</a> | <b>Русский</b>**
 
 <img width="2073" height="758" alt="Many computers. One command." src="https://github.com/user-attachments/assets/209b47d7-dce3-4d40-b180-0de003c95286" />
 
