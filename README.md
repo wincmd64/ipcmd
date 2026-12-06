@@ -1,5 +1,6 @@
-<img width="2073" height="758" alt="Неоновая сеть_ единая команда" src="https://github.com/user-attachments/assets/209b47d7-dce3-4d40-b180-0de003c95286" />
+**<b>English</b> | <a href="README.ru.md">Русский</a>**
 
+<img width="2073" height="758" alt="Many computers. One command." src="https://github.com/user-attachments/assets/209b47d7-dce3-4d40-b180-0de003c95286" />
 
 **IP Commander** is an [AHK script](https://github.com/wincmd64/ipcmd/blob/main/ipcmd.ahk) that makes everyday sysadmin work easier. Load a list of computers, narrow it down with a filter and run a [command](#mass-commands) on all of them at once. Results land in a sortable, color-coded table.
 
