@@ -1,3 +1,7 @@
+**<b>English</b> | <a href="README.ru.md">Русский</a>**
+
+<img width="2073" height="758" alt="Many computers. One command." src="https://github.com/user-attachments/assets/209b47d7-dce3-4d40-b180-0de003c95286" />
+
 **IP Commander** — [ahk-скрипт](https://github.com/wincmd64/ipcmd/blob/main/ipcmd.ahk), упрощающий повседневную работу системного администратора. Загружаете список компьютеров, сужаете его фильтром и запускаете [команду](#массовые-команды) сразу на всех. Результаты — в таблице с сортировкой и цветной подсветкой.
 
 Нужны Windows 10/11, [AutoHotkey v2](https://www.autohotkey.com/) (или собранный [.exe](https://github.com/AutoHotkey/Ahk2Exe)), права администратора на целевых компьютерах и доступ к ним по SMB (TCP 445). Без установки: настройки в `.ini` рядом со скриптом (создаётся при первом запуске).
