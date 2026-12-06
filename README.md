@@ -1,57 +1,48 @@
 <img width="2073" height="758" alt="Неоновая сеть_ единая команда" src="https://github.com/user-attachments/assets/209b47d7-dce3-4d40-b180-0de003c95286" />
 
 
-**IP Commander** — [ahk-скрипт](https://github.com/wincmd64/ipcmd/blob/main/ipcmd.ahk), упрощающий повседневную админскую работу. Загружаете CSV-список компьютеров локальной сети, сужаете его фильтром и запускаете команду сразу на всех компьютерах из списка: пинг, свободное место или время работы, кто залогинен, есть ли файл, копирование или удаление файлов, отправка сообщения. Результаты попадают в таблицу с сортировкой и цветной подсветкой.
+**IP Commander** is an [AHK script](https://github.com/wincmd64/ipcmd/blob/main/ipcmd.ahk) that makes everyday sysadmin work easier. Load a list of computers, narrow it down with a filter and run a [command](#mass-commands) on all of them at once. Results land in a sortable, color-coded table.
 
-Изначально сделан для работы с выгрузкой отчёта `report.csv` из базы компьютеров _ESET PROTECT_, но подойдёт любой `.csv` с колонкой IP.
+Requires Windows 10/11, [AutoHotkey v2](https://www.autohotkey.com/) (or a compiled [.exe](https://github.com/AutoHotkey/Ahk2Exe)), admin rights on the target computers and SMB (TCP 445) access to them. No installation: settings are kept in an `.ini` next to the script (created on the first run).
 
-- Быстрый параллельный пинг, который заодно ловит устаревшие IP: если адрес теперь принадлежит другому компьютеру (по его NetBIOS-имени), строка становится синей
-- Массовые команды: свободное место, время работы, залогиненный пользователь, проверка пути, копирование (robocopy), удаление с условиями и тестовым прогоном, отправка сообщения
-- Правый клик по компьютеру: открыть C$, проверить настройки Windows Update или запустить свои команды из .ini (RDP, Управление компьютером, удалённый CMD через PsExec...)
-- Работает от текущего пользователя или от другой учётки (доменный админ или локальный админ рабочей группы; пароль хранится только в памяти)
-- Без установки: настройки хранятся в `.ini` (создаётся при первом запуске)
+## List
 
-Нужны Windows 10/11, [AutoHotkey v2](https://www.autohotkey.com/) (или собранный [.exe](https://github.com/AutoHotkey/Ahk2Exe)), права администратора на целевых компьютерах и доступ к ним по SMB (TCP 445).
+On start, `report.csv` from the script folder is loaded (the name can be changed in the `.ini`), or a file from the command line: `ipcmd.ahk "X:\path\to\office.csv"` (then with an empty filter).
 
-## Аргументы командной строки
+Any CSV with an IP column and/or a name column will do; the column order, extra columns and the delimiter (`;` `,` TAB) don't matter. The `report.csv` export from _ESET PROTECT_ is read as is.
 
-Список по умолчанию `report.csv` ищется в папке со скриптом (или по пути, указанному в `.ini`).
+- **IP** — the header contains the word `IP` (`IP address`, `IP-адреса`).
+- **Name** — the header contains `FQDN`, or is exactly `Name`, `Computer`, `Computer name`, `Host`, `Hostname`, `DNS name`, `Имя`, `Компьютер`, `Имя компьютера`.
 
-Другой список можно передать в командной строке: `ipcmd.ahk "X:\path\to\office.csv"` — он загрузится вместо списка по умолчанию, с пустым фильтром.
+IP present — it is used. Name only — the ping finds the IP via DNS (no record — "no DNS"). IP only — the name comes from the ping (NetBIOS).
 
-## Список
+## Filter
 
-Любой CSV, в заголовке которого есть колонка со словом **IP** и, по желанию, колонка с **FQDN** в названии. Порядок колонок, другие колонки и разделитель (`;` `,` или TAB) не важны. Без колонки FQDN имена берутся из пинга. Отчёт по компьютерам из ESET PROTECT подходит как есть.
+Part of a name or IP; `*` — any characters, comma — OR (`pc*, 10.0.5.`). Everything works only with the visible rows. The drop-down keeps the last 5 filters (Del removes the highlighted one).
 
-## Фильтр
+## Ping
 
-Часть имени или IP; `*` — любые символы, запятая — ИЛИ (`pc*, 10.0.5.`). Всё работает только с видимыми строками. В выпадающем списке — последние 5 фильтров (Del удаляет подсвеченный).
+**Ping** button, F5 or Enter in the filter: green — replied, red — no reply. The ones that reply are asked for their real name (NetBIOS). A **blue** row means another computer answers on that IP (its name is in brackets), so the IP in the list is stale.
 
-## Пинг
+## Mass commands
 
-Кнопка **Ping**, F5 или Enter в фильтре. Пингует видимые строки, каждый IP один раз: зелёный — ответил, красный — нет ответа. У ответивших компьютеров заодно спрашивается их настоящее имя (NetBIOS, как `nbtstat -A`). **Синяя** строка значит, что на этом IP отвечает другой компьютер: его настоящее имя показано в скобках, то есть IP в списке устарел.
+They start with a ping, each IP is processed once, the result goes to the **Mass Result** column (its header shows the finish time). Esc stops.
 
-## Массовые команды
-
-Работают только с видимыми строками, каждый IP один раз, начинаются с того же пинга и пишут результат в колонку **Mass Result** (зелёный — успешно, красный — ошибка; в заголовке колонки — время, когда команда закончилась). Колонка сортируется по смыслу: размеры, время работы, даты.
-
-| Команда | Что делает | Чем |
+| Command | What it does | How |
 |---|---|---|
-| Check logged-on user | Кто залогинен (консоль / RDP) | `query user` через PsExec |
-| Check free space | Свободное место на C: | `\\host\C$` |
-| Check uptime | Время с последней перезагрузки (с учётом быстрого запуска) | PowerShell через PsExec |
-| Check path | Есть ли папка, файл или маска (`C:\Folder\*.cer`) | `\\host\C$` |
-| Copy | Папку (её содержимое или саму папку), файл или маску — в папку на каждом компьютере | robocopy |
-| Delete | Содержимое папки, файл или маску; по желанию только файлы старше N дней, с подпапками. **Тестовый прогон** только считает, что будет удалено. Системные папки защищены | через `\\host\C$` |
-| Send message | Сообщение (в одну или несколько строк) всем пользователям компьютера, висит 6 часов | `msg.exe` через PsExec |
+| Check logged-on user | Who is logged on (console / RDP) | `query user` via PsExec |
+| Check free space | Free space on C: | `\\host\C$` |
+| Check uptime | Time since the last restart (Fast Startup aware) | PowerShell via PsExec |
+| Check path | Whether a folder, a file or a mask (`C:\Folder\*.cer`) exists | `\\host\C$` |
+| Copy | A folder, its content, a file or a mask — to a folder on each computer | robocopy |
+| Delete | A folder's content, the folder itself, a file or a mask; optionally only older than N days. Has a test run, system folders are protected | PowerShell over `\\host\C$` |
+| Send message | A message to all users of the computer, shown for 6 hours | `msg.exe` via PsExec |
 
-Esc останавливает выполняющуюся команду.
+## Right-click menu
 
-## Меню по правому клику
-
-- **Open C$** — в Total Commander (новая вкладка), если он запущен, иначе в Проводнике. То же по Enter.
-- **Check WU** — настройки Windows Update / WSUS и последние установленные обновления, в консоли (через PsExec).
-- **Свои команды** из секции `[CustomMenu]` в .ini, в стиле [PingInfoView](https://www.nirsoft.net/utils/multiple_ping_tool.html):
+- **Open C$** (or Enter) — in Total Commander if it is running, else in Explorer.
+- **Check WU** — Windows Update / WSUS settings and the latest updates (via PsExec).
+- **Your own commands** from the `[CustomMenu]` section of the `.ini`, [PingInfoView](https://www.nirsoft.net/utils/multiple_ping_tool.html) style:
 
 ```ini
 [CustomMenu]
@@ -61,45 +52,37 @@ Caption1=Run CMD
 Command1=cmd.exe /k %PsExec% -s \\%HostName% cmd
 ```
 
-Подстановки: `%HostName%` (для синих строк — настоящее имя), `%IP%`, `%PsExec%` (полный путь к PsExec с общими параметрами). `Caption=-` добавляет разделитель.
+Placeholders: `%HostName%`, `%IP%`, `%PsExec%`. `Caption=-` — a separator.
 
 ## PsExec
 
-Часть встроенных команд и свои команды с `%PsExec%` работают через [PsExec](https://learn.microsoft.com/sysinternals/downloads/psexec). У этих пунктов меню есть точка: **синяя** — PsExec найден, **красная** — не найден. Он ищется рядом с программой и в %PATH% (с учётом разрядности); если его нет, команда предлагает скачать его в папку программы и продолжает работу.
+Commands that use [PsExec](https://learn.microsoft.com/sysinternals/downloads/psexec) have a dot in the menu: **blue** — found, **red** — not found. It is looked for next to the script and in `%PATH%`; if missing, you are offered to download it. It runs as SYSTEM (`-s`) with its own service name (`-r IPCmdSvr`).
 
-PsExec запускает команды от SYSTEM (`-s`) и использует на удалённой стороне своё имя службы (`-r IPCmdSvr`).
+## Account
 
-## Учётная запись
+Ping needs no account. Everything else runs under the account chosen in the **Account** menu:
 
-Пингу и настоящим именам учётка не нужна вообще. Всё, что лезет на компьютер (C$, PsExec, robocopy, Delete...), выполняется от учётки, выбранной в меню **Account**:
+- **Current user** (default) — the one you are logged on to Windows with.
+- **Other user...** — a login and password, kept only while the program runs; the password never appears in command lines.
 
-- **Current user** (по умолчанию, при каждом запуске) — та, под которой вы вошли в Windows.
-- **Other user...** — логин и пароль, хранятся только пока программа открыта. Перед первым обращением к компьютеру программа подключается к `\\IP\IPC$` с этими данными, а всё остальное (C$, PsExec, robocopy, Проводник, Total Commander) использует это подключение, так что пароль нигде не попадает в командную строку. В этом режиме команды правого клика идут на IP, а не на имя.
-
-Что выбрать:
-
-| Ситуация | Account | Логин |
+| Situation | Account | Login |
 |---|---|---|
-| Домен, вы вошли под доменным админом | Current user | — |
-| Домен, вы работаете обычным пользователем, а для админства есть отдельная учётка | Other user | `CORP\adm_name` (используется как есть) |
-| Рабочая группа / домашняя сеть: на всех компьютерах одна и та же локальная админская учётка | Other user | `admin` (на каждом компьютере значит `<IP>\admin`) |
+| Domain, you are a domain admin | Current user | — |
+| Domain, a separate admin account | Other user | `CORP\adm_name` |
+| Workgroup: the same local admin on all computers | Other user | `admin` (= `<IP>\admin`) |
 
-Для локальных учёток (случай рабочей группы) на каждом целевом компьютере нужно:
+For local accounts the target computers need the **Private** network profile, file sharing on, the admin shares (C$, ADMIN$) and, for an account other than the built-in Administrator:
+`reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f`
 
-- профиль сети **Частная** и включённый общий доступ к файлам и принтерам;
-- административные шары (C$, ADMIN$);
-- для админской учётки, отличной от встроенного Администратора:
-  `reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f`
-
-## Клавиши и мышь
+## Keys and mouse
 
 | | |
 |---|---|
-| F5 / Enter в фильтре | Пинг |
-| F6 | Перейти в фильтр |
-| Enter на строке | Open C$ |
-| Двойной клик | Скопировать ячейку (для имени в синей строке — настоящее имя) |
-| Ctrl+C | Скопировать выделенные строки (колонки через TAB) |
-| Ctrl+O / Ctrl+R | Открыть / перечитать список |
-| Правый клик по заголовкам | Подогнать ширину колонок |
-| Esc | Остановить выполняющуюся команду |
+| F5 / Enter in the filter | Ping |
+| F6 | Go to the filter |
+| Enter on a row | Open C$ |
+| Double click | Copy the cell |
+| Ctrl+C | Copy the selected rows (TAB-separated) |
+| Ctrl+O / Ctrl+R | Open / reload the list |
+| Right click on the headers | Fit the column widths |
+| Esc | Stop the command |
