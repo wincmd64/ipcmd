@@ -245,23 +245,29 @@ LoadCsv(path) {
             best := cnt, delim := d
     }
 
-    ; Column with "fqdn" in the name; column with "ip" as a separate word
-    ; ("IP-адреса", "IP address", "ip" - but not "Description")
-    colF := 0, colI := 0
+    ; Name column: "fqdn" anywhere in the header, else one of NAME_HEADERS exactly;
+    ; IP column: "ip" as a separate word ("IP-адреса", "IP address" - not "Description").
+    ; One of them is enough: without IP the name is resolved by the ping (DNS),
+    ; without a name it comes from the ping (NetBIOS).
+    static NAME_HEADERS := "i)^(name|computer|computer ?name|host|host ?name|dns ?name|имя|компьютер|имя компьютера)$"
+    colF := 0, colN := 0, colI := 0
     for i, name in StrSplit(hdr, delim, ' "`t') {
         if !colF && InStr(name, "fqdn")
             colF := i
+        if !colN && name ~= NAME_HEADERS
+            colN := i
         if !colI && RegExMatch(name, "i)(^|[^a-z])ip([^a-z]|$)")
             colI := i
     }
-    if !colI                    ; FQDN is optional: without it the name comes from the ping
-        return "no IP column in the header:`n" StrReplace(hdr, delim, "  |  ")
+    colF := colF || colN
+    if !colI && !colF
+        return "no IP or name column in the header:`n" StrReplace(hdr, delim, "  |  ")
 
     list := []
     Loop lines.Length - 1 {
         f := StrSplit(lines[A_Index + 1], delim, ' "`t')
         fq := colF && colF <= f.Length ? f[colF] : ""
-        ip := colI <= f.Length ? f[colI] : ""
+        ip := colI && colI <= f.Length ? f[colI] : ""
         if fq != "" || ip != ""
             list.Push({fqdn: fq, ip: ip})
     }
@@ -340,7 +346,11 @@ FqdnText(h) => h.fqdn = "" ? RealName(h) : OtherHost(h) ? h.fqdn " (" RealName(h
 ; Name to show / copy / connect to: the real one for blue rows and rows without FQDN
 ShownName(h) => (OtherHost(h) || h.fqdn = "") ? RealName(h) : h.fqdn
 
-ResText(h) => resMap.Get(h.ip, "")
+ResText(h) => resMap.Get(Key(h), "")
+
+; What a row is processed / colored by: its IP, or "@name" while the IP is not known yet
+; (a list without IPs: the ping resolves the name and fills h.ip in)
+Key(h) => h.ip != "" ? h.ip : h.fqdn != "" ? "@" StrLower(h.fqdn) : ""
 
 ; ===== FILTER =====
 ApplyFilter(*) {
@@ -510,8 +520,8 @@ StartJob(mode) {
         return
     seen := Map(), queue := []
     for h in shown
-        if h.ip != "" && !seen.Has(h.ip)
-            seen[h.ip] := true, queue.Push(h.ip)
+        if (k := Key(h)) != "" && !seen.Has(k)
+            seen[k] := true, queue.Push(k)
     if !queue.Length
         return
     AddFilterHistory()          ; the filter was really used - keep it in the list
@@ -525,7 +535,7 @@ StartJob(mode) {
     lastMode := mode, lastTime := 0
     job := {mode: mode, cmd: CMDS[mode], queue: queue, next: 1, pings: Map()
           , workQueue: [], workRunning: Map(), done: 0, changed: false, cancel: false
-          , nbSock: NbOpen(), nbLast: 0, start: A_TickCount}
+          , nbSock: NbOpen(), nbLast: 0, start: A_TickCount, ips: seen}
     prog.Opt("Range0-" queue.Length)
     prog.Value := 0
     RefreshRows()
@@ -540,11 +550,14 @@ JobTick() {
     if !job
         return
 
-    ; Finished pings: exit code 0 = a reply with TTL
-    for hProc, ip in job.pings.Clone() {
+    ; Finished pings: exit code 0 = a reply with TTL; "@name": see PingName
+    for hProc, key in job.pings.Clone() {
         if (code := ProcDone(hProc)) = ""
             continue
         job.pings.Delete(hProc)
+        ip := key
+        if SubStr(key, 1, 1) = "@" && !PingName(key, &ip, &code)
+            continue
         if code != 0 {
             FinishIp(ip, false, "offline")
             continue
@@ -558,11 +571,11 @@ JobTick() {
     }
     ; New pings up to the limit
     while !job.cancel && job.pings.Count < MAX_PARALLEL && job.next <= job.queue.Length {
-        ip := job.queue[job.next++]
-        if hProc := PingStart(ip)
-            job.pings[hProc] := ip
+        key := job.queue[job.next++]
+        if hProc := PingStart(key)
+            job.pings[hProc] := key
         else
-            FinishIp(ip, false, "bad IP")
+            FinishIp(key, false, SubStr(key, 1, 1) = "@" ? "bad name" : "bad IP")
     }
 
     ; Finished command processes
@@ -621,10 +634,39 @@ JobTick() {
 
 ; Hidden "ping | find TTL=": exit code 0 only for a real reply ("Destination host
 ; unreachable" from a router has no TTL). Returns the process handle, 0 for a bad IP.
-PingStart(ip) {
-    if !(ip ~= "^\d{1,3}(\.\d{1,3}){3}$")
+; "@name": the name is pinged with the output kept, so that PingName gets its IP.
+PingStart(key) {
+    if SubStr(key, 1, 1) = "@" {
+        if !(key ~= "^@[a-z0-9][a-z0-9._-]*$")
+            return 0
+        return StartToFile("ping -4 -n 1 -w " PING_TIMEOUT " " SubStr(key, 2), OutFile("ping", SubStr(key, 2)))
+    }
+    if !(key ~= "^\d{1,3}(\.\d{1,3}){3}$")
         return 0
-    return StartHidden('"' A_ComSpec '" /c ping -n 1 -w ' PING_TIMEOUT ' ' ip ' | find "TTL=" >nul')
+    return StartHidden('"' A_ComSpec '" /c ping -n 1 -w ' PING_TIMEOUT ' ' key ' | find "TTL=" >nul')
+}
+
+; Ping of a name done: "[1.2.3.4]" in the output = its IP (from DNS), "TTL=" = a reply.
+; The IP goes into the rows with this name, and the rest goes on as for an IP (code 0 =
+; online). False if there is nothing more to do: no DNS record, or the IP is already
+; in this job from another row.
+PingName(key, &ip, &code) {
+    out := TakeOut("ping", SubStr(key, 2))
+    if !RegExMatch(out, "\[(\d{1,3}(?:\.\d{1,3}){3})\]", &m) {
+        FinishIp(key, false, "no DNS")
+        return false
+    }
+    ip := m[1], code := InStr(out, "TTL=") ? 0 : 1
+    for h in hosts
+        if h.ip = "" && "@" StrLower(h.fqdn) = key
+            h.ip := ip
+    job.changed := true
+    if job.ips.Has(ip) {            ; e.g. two names of one computer: counted, done once
+        job.done++
+        return false
+    }
+    job.ips[ip] := true
+    return true
 }
 
 ; Before any work on a computer: TCP 445 must answer (else the SMB timeout is long),
@@ -999,16 +1041,16 @@ ShowProtected(owner) {
 CountText() {
     n := UniqueIps(), rows := 0
     for h in shown
-        rows += h.ip != ""
-    return n " computers " (rows > n ? "(" rows " visible rows, " rows - n " duplicate IPs)" : "(visible rows)")
+        rows += Key(h) != ""
+    return n " computers " (rows > n ? "(" rows " visible rows, " rows - n " duplicates)" : "(visible rows)")
 }
 
-; Number of different IPs among the visible rows (each IP is processed once)
+; Number of different IPs (or names without IP) among the visible rows - each is processed once
 UniqueIps() {
     seen := Map()
     for h in shown
-        if h.ip != ""
-            seen[h.ip] := true
+        if (k := Key(h)) != ""
+            seen[k] := true
     return seen.Count
 }
 
@@ -1336,8 +1378,8 @@ LV_CustomDraw(ctrl, lParam) {
     if row > shown.Length
         return 0
     h := shown[row], res := 0
-    if state.Has(h.ip) {
-        NumPut("uint", state[h.ip] ? COLOR_OK : COLOR_FAIL, lParam, offText + 4)
+    if state.Has(k := Key(h)) {
+        NumPut("uint", state[k] ? COLOR_OK : COLOR_FAIL, lParam, offText + 4)
         res := 0x2                                   ; CDRF_NEWFONT
     }
     if OtherHost(h) {
@@ -1404,9 +1446,9 @@ UpdateStatus() {
 RowSummary() {
     good := 0, bad := 0, unchecked := 0, other := 0
     for h in shown {
-        if !state.Has(h.ip)
+        if !state.Has(k := Key(h))
             unchecked++
-        else if state[h.ip]
+        else if state[k]
             good++
         else
             bad++
@@ -1528,6 +1570,10 @@ RowDefaultAction() {
 Target(h) {
     ; Other user: always the IP - the logon is made to \\IP, names would need their own
     if altUser != "" {
+        if h.ip = "" {
+            MsgBox("The IP of " h.fqdn " is not known yet - ping it first.", "IP Commander", "Icon!")
+            return ""
+        }
         if (e := AltConnect(h.ip)) != "" {
             MsgBox("Cannot log on to " h.ip " as " altUser ": " e, "IP Commander", "Icon!")
             return ""
@@ -1783,7 +1829,7 @@ ExportRtf() {
 
     rtf .= RtfRow([ColHeader(1, false), ColHeader(2, false), ColHeader(3, false)], 5, 1, true)
     for h in shown {
-        bg := state.Has(h.ip) ? (state[h.ip] ? 3 : 4) : 0
+        bg := state.Has(k := Key(h)) ? (state[k] ? 3 : 4) : 0
         rtf .= RtfRow([FqdnText(h), h.ip, ResText(h)], bg, OtherHost(h) ? 2 : 1, false)
     }
 
