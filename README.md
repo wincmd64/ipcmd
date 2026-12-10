@@ -27,13 +27,14 @@ Part of a name or IP; `*` — any characters, comma — OR (`pc*, 10.0.5.`). Eve
 
 ## Mass commands
 
-They start with a ping, each IP is processed once, the result goes to the **Mass Result** column (its header shows the finish time). Esc stops.
+They start with a ping, each IP is processed once, the result goes to the **Mass Result** column (its header shows the finish time). Esc stops. Your own computer (marked "this PC") is skipped.
 
 | Command | What it does | How |
 |---|---|---|
 | Check logged-on user | Who is logged on (console / RDP) | `query user` via PsExec |
 | Check free space | Free space on C: | `\\host\C$` |
 | Check uptime | Time since the last restart (Fast Startup aware) | PowerShell via PsExec |
+| Check build | Windows version and build (`Win10 22H2 19045.5247`), "reboot pending" — an update waits for a restart | PowerShell via PsExec |
 | Check path | Whether a folder, a file or a mask (`C:\Folder\*.cer`) exists | `\\host\C$` |
 | Copy | A folder, its content, a file or a mask — to a folder on each computer | robocopy |
 | Delete | A folder's content, the folder itself, a file or a mask; optionally only older than N days. Has a test run, system folders are protected | PowerShell over `\\host\C$` |
