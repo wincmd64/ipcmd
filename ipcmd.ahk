@@ -762,8 +762,8 @@ NewDialog(title) {
 
 ; OK / Cancel (Esc and the close box = Cancel). With redRows: the red confirmation text
 ; under the buttons is added and returned (so the second OK is at the same place).
-DialogButtons(d, onOk, onCancel, redRows := 0) {
-    d.Add("Button", "x350 y+16 w80 Default", "OK").OnEvent("Click", onOk)
+DialogButtons(d, onOk, onCancel, redRows := 0, x := "x350") {
+    d.Add("Button", x " y+16 w80 Default", "OK").OnEvent("Click", onOk)
     d.Add("Button", "x+10 yp w80", "Cancel").OnEvent("Click", onCancel)
     d.OnEvent("Escape", onCancel)
     d.OnEvent("Close", onCancel)
@@ -2030,19 +2030,21 @@ OtherUserDialog() {
     if job
         return
     d := NewDialog("Other user")
-    d.Add("Text", , "admin = the local account of each computer (IP\admin), NAME\user = as is")
-    d.Add("Text", "xm y+10 w80", "Login:")
-    eUser := d.Add("Edit", "x+6 yp-3 w250", altUser)
-    d.Add("Text", "xm y+10 w80", "Password:")
-    ePass := d.Add("Edit", "x+6 yp-3 w250 Password", altPass)
-    DialogButtons(d, Ok, (*) => CloseDialog(d))
+    d.Add("Text", "w70", "Login:")
+    eUser := d.Add("Edit", "x+6 yp-3 w220", altUser)
+    d.SetFont("s9 c808080")
+    d.Add("Text", "xp y+3 w220", "admin - local account on each computer`nDOMAIN\user - domain account")
+    d.SetFont("s10 cDefault")
+    d.Add("Text", "xm y+10 w70", "Password:")
+    ePass := d.Add("Edit", "x+6 yp-3 w220 Password", altPass)
+    DialogButtons(d, Ok, (*) => CloseDialog(d), 0, "xm+126")   ; buttons under the right edge of the fields
     RunDialog(d)
 
     Ok(*) {
         global altUser, altPass
         u := Trim(eUser.Value)
         if !RegExMatch(u, '^[^\\/"]+(\\[^\\/"]+)?$')
-            return MsgBox("Type the login, e.g. admin or NAME\admin.", "Other user", "Icon! Owner" d.Hwnd)
+            return MsgBox("Type the login, e.g. admin or DOMAIN\user.", "Other user", "Icon! Owner" d.Hwnd)
         AltDisconnectAll()
         altUser := u, altPass := ePass.Value
         am.Uncheck("&Current user")
@@ -2064,7 +2066,8 @@ AltConnect(ip) {
     if altUser = "" || altConns.Has(ip)
         return ""
     remote := "\\" ip "\IPC$"
-    user := InStr(altUser, "\") ? altUser : ip "\" altUser
+    u := RegExReplace(altUser, "^\.\\")              ; ".\admin" = "admin" (local account)
+    user := InStr(u, "\") ? u : ip "\" u
     nr := Buffer(16 + 4 * A_PtrSize, 0)                     ; NETRESOURCEW
     NumPut("ptr", StrPtr(remote), nr, 16 + A_PtrSize)       ; lpRemoteName
     err := DllCall("mpr\WNetAddConnection2W", "ptr", nr, "str", altPass, "str", user, "uint", 0, "uint")
