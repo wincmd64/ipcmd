@@ -102,6 +102,7 @@ CMDS := Map(
     "delete",  {run: RunDelete,  result: DeleteResult},
     "user",    {run: RunUser,    result: UserResult,    psexec: true},
     "uptime",  {run: RunUptime,  result: UptimeResult,  psexec: true},
+    "build",   {run: RunBuild,   result: BuildResult,   psexec: true},
     "message", {run: RunMessage, result: MessageResult, psexec: true})
 
 ; ---------- GUI ----------
@@ -129,6 +130,7 @@ lv.OnNotify(-12, LV_CustomDraw)   ; NM_CUSTOMDRAW -> row colors
 lv.OnNotify(-3, LV_DblClick)      ; NM_DBLCLK -> copy the clicked cell
 lv.OnEvent("ColClick", LV_ColClick)
 lv.OnEvent("ContextMenu", LV_ContextMenu)
+lv.OnEvent("ItemSelect", (*) => SetTimer(UpdateStatus, -50))   ; once after a whole selection
 g.OnEvent("ContextMenu", (*) => HeaderMenu())      ; right click on the column headers
 SetHeaderBold(lv)
 
@@ -144,6 +146,7 @@ cmm := Menu()
 cmm.Add("Check &logged-on user", (*) => StartJob("user"))
 cmm.Add("Check &free space", (*) => StartJob("free"))
 cmm.Add("Check &uptime", (*) => StartJob("uptime"))
+cmm.Add("Check &build", (*) => StartJob("build"))
 cmm.Add()
 cmm.Add("Check p&ath...", (*) => CheckPathDialog())
 cmm.Add("&Copy...", (*) => CopyDialog())
@@ -164,7 +167,7 @@ MenuRightJustify(mb, 4)                 ; "Help" goes to the right edge
 
 ; Status bar parts: rows shown | ping/free result | other host
 sb := g.Add("StatusBar")
-sb.SetParts(230, 280)
+sb.SetParts(230, 280, 110)
 g.OnEvent("Size", Gui_Size)
 g.OnEvent("Close", (*) => ExitApp())
 OnExit(SaveSettings)
@@ -341,7 +344,19 @@ RealName(h) {
 
 ; Text of the Name column: FQDN from the CSV (+ the real name for blue rows);
 ; without an FQDN in the CSV - the name the computer told on ping
-FqdnText(h) => h.fqdn = "" ? RealName(h) : OtherHost(h) ? h.fqdn " (" RealName(h) ")" : h.fqdn
+FqdnText(h) => (h.fqdn = "" ? RealName(h) : OtherHost(h) ? h.fqdn " (" RealName(h) ")" : h.fqdn)
+    . (IsMe(h.ip) ? " (this PC)" : "")
+
+; True for an IP of this computer: such rows are skipped by Ping and all mass commands
+IsMe(ip) {
+    static ips := Map(), checked := 0
+    if A_TickCount - checked > 60000 {          ; the addresses can change (VPN, Wi-Fi)
+        ips := Map("127.0.0.1", true), checked := A_TickCount
+        for a in SysGetIPAddresses()
+            ips[a] := true
+    }
+    return ip != "" && ips.Has(ip)
+}
 
 ; Name to show / copy / connect to: the real one for blue rows and rows without FQDN
 ShownName(h) => (OtherHost(h) || h.fqdn = "") ? RealName(h) : h.fqdn
@@ -486,6 +501,8 @@ ResultKey(v) {
     ; uptime: "5 d 3 h" / "on 33 min, restart 19 d 0 h ago" -> minutes since the restart
     if RegExMatch(v, "^(?:on .*, restart )?((\d+ d \d+ h|\d+ h \d+ min|\d+ min))(?: ago)?$", &m)
         return Format("{:020}", UptimeMinutes(m[1]))
+    if RegExMatch(v, "\b(\d{5})\.(\d+)\b", &m)                   ; build "Win10 22H2 19045.5247"
+        return Format("{:06}{:010}", m[1], m[2])
     if RegExMatch(v, "([\d.]+) (KB|MB|GB)(\)|$)", &m)       ; "(1.2 GB)" or free "75.8 GB"
         return Format("{:020}", Round(m[1] * units[m[2]]))
     if RegExMatch(v, "(\d\d)\.(\d\d)\.(\d{4}) (\d\d):(\d\d)", &m)     ; dd.MM.yyyy HH:mm
@@ -520,7 +537,7 @@ StartJob(mode) {
         return
     seen := Map(), queue := []
     for h in shown
-        if (k := Key(h)) != "" && !seen.Has(k)
+        if (k := Key(h)) != "" && !seen.Has(k) && !IsMe(h.ip)
             seen[k] := true, queue.Push(k)
     if !queue.Length
         return
@@ -661,7 +678,7 @@ PingName(key, &ip, &code) {
         if h.ip = "" && "@" StrLower(h.fqdn) = key
             h.ip := ip
     job.changed := true
-    if job.ips.Has(ip) {            ; e.g. two names of one computer: counted, done once
+    if job.ips.Has(ip) || IsMe(ip) {    ; two names of one computer: done once; this PC: skipped
         job.done++
         return false
     }
@@ -1041,7 +1058,7 @@ ShowProtected(owner) {
 CountText() {
     n := UniqueIps(), rows := 0
     for h in shown
-        rows += Key(h) != ""
+        rows += Key(h) != "" && !IsMe(h.ip)
     return n " computers " (rows > n ? "(" rows " visible rows, " rows - n " duplicates)" : "(visible rows)")
 }
 
@@ -1049,7 +1066,7 @@ CountText() {
 UniqueIps() {
     seen := Map()
     for h in shown
-        if (k := Key(h)) != ""
+        if (k := Key(h)) != "" && !IsMe(h.ip)
             seen[k] := true
     return seen.Count
 }
@@ -1222,6 +1239,32 @@ FmtUptime(min) {
     return min >= 1440 ? (min // 1440) " d " Mod(min // 60, 24) " h"
          : min >= 60   ? (min // 60) " h " Mod(min, 60) " min"
          : min " min"
+}
+
+; Windows build: "Win11 23H2 22631.4602" - the revision (UBR) grows with each monthly
+; cumulative update and changes only after the restart; "reboot pending" = an update
+; is installed and waits for it (Windows Update or component servicing flag)
+RunBuild(ip) {
+    static ps := "
+    (
+    $ErrorActionPreference = 'SilentlyContinue'
+    $k = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $os = if ($k.InstallationType -eq 'Server') { 'Server' } elseif ([int]$k.CurrentBuild -ge 22000) { 'Win11' } else { 'Win10' }
+    $ver = if ($k.DisplayVersion) { $k.DisplayVersion } else { $k.ReleaseId }
+    $rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+          (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    'BUILD|{0}|{1}|{2}|{3}|{4}' -f $os, $ver, $k.CurrentBuild, $k.UBR, $rb
+    )"
+    return StartToFile(PsExecPS(ip, ps), OutFile("build", ip))
+}
+
+BuildResult(code, ip, &txt) {
+    if !RegExMatch(TakeOut("build", ip), "BUILD\|(\w*)\|(\w*)\|(\d+)\|(\d*)\|(\w+)", &m) {
+        txt := "failed (" code ")"
+        return false
+    }
+    txt := (m[5] = "True" ? "reboot pending, " : "") Trim(m[1] " " m[2]) " " m[3] (m[4] != "" ? "." m[4] : "")
+    return true
 }
 
 ; Logged-on user: "query user"
@@ -1431,7 +1474,7 @@ SetButtons() {
 
 UpdateStatus() {
     if csvPath = "" {
-        Loop 3
+        Loop 4
             sb.SetText("", A_Index)
         return
     }
@@ -1439,6 +1482,23 @@ UpdateStatus() {
     sb.SetText(" Shown " lv.GetCount() " of " hosts.Length " (" UniqueIps() " unique IPs)", 1)
     sb.SetText(" " (!job ? r.main : job.cancel ? "stopping..." : job.mode " " job.done " / " job.queue.Length), 2)
     sb.SetText(r.other ? " other host " r.other : "", 3)
+    sb.SetText(SelectedText(), 4)
+}
+
+; "Selected 3 (15.6 GB)": 2+ selected rows; the sizes in their Mass Result (Delete,
+; free space) are summed, each IP once
+SelectedText() {
+    static UNIT := Map("KB", 1024, "MB", 1048576, "GB", 1073741824)
+    n := 0, bytes := 0, sized := false, seen := Map(), row := 0
+    while row := lv.GetNext(row) {
+        n++
+        h := shown[row]
+        if !seen.Has(k := Key(h)) && RegExMatch(ResText(h), "([\d.]+) (KB|MB|GB)\b", &m) {
+            seen[k] := true, sized := true
+            bytes += m[1] * UNIT[m[2]]
+        }
+    }
+    return n < 2 ? "" : " Selected " n (sized ? " (" FmtSize(bytes) ")" : "")
 }
 
 ; Counts the VISIBLE rows by their current state, so the numbers always add up to "Shown"
@@ -1446,6 +1506,8 @@ UpdateStatus() {
 RowSummary() {
     good := 0, bad := 0, unchecked := 0, other := 0
     for h in shown {
+        if IsMe(h.ip)                       ; this PC is never checked - not counted
+            continue
         if !state.Has(k := Key(h))
             unchecked++
         else if state[k]
@@ -1455,7 +1517,7 @@ RowSummary() {
         if OtherHost(h)
             other++
     }
-    if unchecked = shown.Length
+    if !good && !bad                        ; nothing checked yet
         return {main: "", other: other}
     s := (lastMode = "ping" ? "online " good ", offline " bad : lastMode " OK " good ", failed " bad)
     if unchecked
@@ -1736,7 +1798,7 @@ Base64Utf16(str) {
 ; (Standard menus cannot color the item text; a colored icon keeps the native look.)
 MarkPsExecItems() {
     dot := PsExecDot()
-    for name in ["Check &logged-on user", "Check &uptime", "Send &message..."]
+    for name in ["Check &logged-on user", "Check &uptime", "Check &build", "Send &message..."]
         cmm.SetIcon(name, dot)
 }
 
