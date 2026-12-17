@@ -160,12 +160,20 @@ am.Add("&Current user", (*) => SetCurrentUser())
 am.Add("&Other user...", (*) => OtherUserDialog())
 am.Check("&Current user")
 mb := MenuBar()
+; Copy: the selected rows, whole or one column (one value per line)
+cpm := Menu()
+cpm.Add("Copy &line`tCtrl+C", (*) => CopySelected())
+cpm.Add()
+cpm.Add("Copy &name", (*) => CopySelected(1))
+cpm.Add("Copy &IP", (*) => CopySelected(2))
+cpm.Add("Copy &Mass Result", (*) => CopySelected(3))
 mb.Add("&File", fm)
+mb.Add("&Copy", cpm)
 mb.Add("&Account", am)
 mb.Add("&Mass commands", cmm)
 mb.Add("&Help", (*) => Run("https://github.com/wincmd64/ipcmd"))
 g.MenuBar := mb
-MenuRightJustify(mb, 4)                 ; "Help" goes to the right edge
+MenuRightJustify(mb, 5)                 ; "Help" goes to the right edge
 
 ; Status bar parts: rows shown | ping/free result | other host
 sb := g.Add("StatusBar")
@@ -468,7 +476,8 @@ SortHosts(list) {
         return list
     ; Build "key<TAB>index" lines, sort them, rebuild the array in that order.
     ; Mass Result: rows with a value (number / size / date) are sorted by it, rows with
-    ; just a text (offline, missing...) always go to the end, sorted by the text.
+    ; just a text (offline, missing...) always go to the end, sorted by the text
+    ; (both in the chosen direction, so online / offline can be flipped too).
     vals := "", texts := ""
     for i, h in list {
         k := SortKey(h)
@@ -478,7 +487,7 @@ SortHosts(list) {
             vals .= k "`t" i "`n"
     }
     out := []
-    for part in [Sort(RTrim(vals, "`n"), sortDesc ? "R" : ""), Sort(RTrim(texts, "`n"))]
+    for part in [Sort(RTrim(vals, "`n"), sortDesc ? "R" : ""), Sort(RTrim(texts, "`n"), sortDesc ? "R" : "")]
         Loop Parse part, "`n"
             if A_LoopField != ""
                 out.Push(list[Integer(StrSplit(A_LoopField, "`t")[2])])
@@ -548,11 +557,10 @@ StartJob(mode) {
     AddFilterHistory()          ; the filter was really used - keep it in the list
     state.Clear()
     nbName.Clear()
-    if mode != "ping" {         ; Ping does not touch the Mass Result column
-        resMap.Clear()
-        SetMassTime("")
+    resMap.Clear()
+    SetMassTime("")
+    if mode != "ping"
         TaskbarProgress(0, queue.Length)
-    }
     lastMode := mode, lastTime := 0
     job := {mode: mode, cmd: CMDS[mode], queue: queue, next: 1, pings: Map()
           , workQueue: [], workRunning: Map(), done: 0, changed: false, cancel: false
@@ -645,8 +653,8 @@ JobTick() {
         if job.mode != "ping" {
             TaskbarProgress()               ; remove the taskbar progress
             lastTime := A_TickCount - job.start
-            SetMassTime(FormatTime(, "HH:mm:ss"))
         }
+        SetMassTime(FormatTime(, "HH:mm:ss"))
         job := 0
         SetButtons()
         UpdateStatus()
@@ -715,8 +723,7 @@ CancelJob() {
 
 FinishIp(ip, ok, text) {
     state[ip] := ok
-    if job.mode != "ping"       ; Ping only colors the rows
-        resMap[ip] := text
+    resMap[ip] := text          ; Ping too: "online" / "offline", so the column can be sorted
     job.done++
     job.changed := true
 }
@@ -1627,8 +1634,8 @@ LV_ContextMenu(ctrl, row, isRightClick, x, y) {
         return
     cur := shown[row]
     cm := Menu()
-    cm.Add("Open C$", (*) => OpenAdminShare(cur))
-    cm.Default := "Open C$"                     ; bold, also on Enter (RowDefaultAction)
+    cm.Add("Open C$`tEnter", (*) => OpenAdminShare(cur))
+    cm.Default := "Open C$`tEnter"                     ; bold, also on Enter (RowDefaultAction)
     cm.Add("Check WU", (*) => CheckWsus(cur))
     dot := PsExecDot()                          ; blue / red: PsExec found or not
     cm.SetIcon("Check WU", dot)
@@ -1868,11 +1875,14 @@ FindInPath(file) {
 }
 
 ; Ctrl+C: copies the selected rows as shown, columns separated by TAB, one row per line
-CopySelected() {
+; Selected rows to the clipboard: col 0 = whole rows, cells as shown, TAB-separated
+; (pastes into Excel); 1 / 2 / 3 = only the name (real one for a blue row), IP, Mass Result
+CopySelected(col := 0) {
     out := "", row := 0
-    while row := lv.GetNext(row) {          ; cells as shown, TAB-separated (pastes into Excel)
+    while row := lv.GetNext(row) {
         h := shown[row]
-        out .= FqdnText(h) "`t" h.ip "`t" ResText(h) "`r`n"
+        out .= (col = 1 ? ShownName(h) : col = 2 ? h.ip : col = 3 ? ResText(h)
+            : FqdnText(h) "`t" h.ip "`t" ResText(h)) "`r`n"
     }
     if out != ""
         A_Clipboard := RTrim(out, "`r`n")

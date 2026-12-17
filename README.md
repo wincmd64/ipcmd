@@ -23,7 +23,7 @@ Part of a name or IP; `*` — any characters, comma — OR (`pc*, 10.0.5.`). Eve
 
 ## Ping
 
-**Ping** button, F5 or Enter in the filter: green — replied, red — no reply. The ones that reply are asked for their real name (NetBIOS). A **blue** row means another computer answers on that IP (its name is in brackets), so the IP in the list is stale.
+**Ping** button, F5 or Enter in the filter: green — replied, red — no reply (**Mass Result** shows online / offline, so it can be sorted). The ones that reply are asked for their real name (NetBIOS). A **blue** row means another computer answers on that IP (its name is in brackets), so the IP in the list is stale.
 
 ## Mass commands
 
@@ -83,9 +83,6 @@ For local accounts the target computers need the **Private** network profile, fi
 |---|---|
 | F5 / Enter in the filter | Ping |
 | F6 | Go to the filter |
-| Enter on a row | Open C$ |
 | Double click | Copy the cell |
-| Ctrl+C | Copy the selected rows (TAB-separated) |
-| Ctrl+O / Ctrl+R | Open / reload the list |
 | Right click on the headers | Fit the column widths |
 | Esc | Stop the command |
