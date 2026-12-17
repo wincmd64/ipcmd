@@ -4,7 +4,7 @@
 
 **IP Commander** is an [AHK script](https://github.com/wincmd64/ipcmd/blob/main/ipcmd.ahk) that makes everyday sysadmin work easier. Load a list of computers, narrow it down with a filter and run a [command](#mass-commands) on all of them at once. Results land in a sortable, color-coded table.
 
-Requires Windows 10/11, [AutoHotkey v2](https://www.autohotkey.com/) (or a compiled [.exe](https://github.com/AutoHotkey/Ahk2Exe)), admin rights on the target computers and SMB (TCP 445) access to them. No installation: settings are kept in an `.ini` next to the script (created on the first run).
+Requires Windows 10/11, [AutoHotkey v2](https://www.autohotkey.com/) (or a compiled [.exe](https://github.com/wincmd64/scripts/blob/main/menu/ahk2exe.bat)), admin rights on the target computers and SMB (TCP 445) access to them. No installation: settings are kept in an `.ini` next to the script (created on the first run).
 
 ## List
 
