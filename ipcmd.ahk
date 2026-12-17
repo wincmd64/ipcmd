@@ -98,6 +98,7 @@ CMDS := Map(
     "ping",    {},
     "free",    {direct: FreeAt},
     "check",   {direct: CheckPathAt},
+    "tasks",   {direct: TasksAt},
     "copy",    {run: RunCopy,    result: CopyResult},
     "delete",  {run: RunDelete,  result: DeleteResult},
     "user",    {run: RunUser,    result: UserResult,    psexec: true},
@@ -147,6 +148,7 @@ cmm.Add("Check &logged-on user", (*) => StartJob("user"))
 cmm.Add("Check &free space", (*) => StartJob("free"))
 cmm.Add("Check &uptime", (*) => StartJob("uptime"))
 cmm.Add("Check &build", (*) => StartJob("build"))
+cmm.Add("Check &tasks", (*) => StartJob("tasks"))
 cmm.Add()
 cmm.Add("Check p&ath...", (*) => CheckPathDialog())
 cmm.Add("&Copy...", (*) => CopyDialog())
@@ -501,6 +503,8 @@ ResultKey(v) {
     ; uptime: "5 d 3 h" / "on 33 min, restart 19 d 0 h ago" -> minutes since the restart
     if RegExMatch(v, "^(?:on .*, restart )?((\d+ d \d+ h|\d+ h \d+ min|\d+ min))(?: ago)?$", &m)
         return Format("{:020}", UptimeMinutes(m[1]))
+    if RegExMatch(v, "^(\d+): ", &m)                                ; tasks "5: name, name"
+        return Format("{:020}", m[1])
     if RegExMatch(v, "\b(\d{5})\.(\d+)\b", &m)                   ; build "Win10 22H2 19045.5247"
         return Format("{:06}{:010}", m[1], m[2])
     if RegExMatch(v, "([\d.]+) (KB|MB|GB)(\)|$)", &m)       ; "(1.2 GB)" or free "75.8 GB"
@@ -1362,6 +1366,23 @@ NbReceive(s) {
         }
     }
     return got
+}
+
+; ===== TASKS =====
+; Tasks in the root of the Task Scheduler library = the files right in
+; \Windows\System32\Tasks (the Microsoft\... subfolders are not counted):
+; "5: name, name, ..."; read only
+TasksAt(ip, &txt) {
+    dir := "\\" ip "\C$\Windows\System32\Tasks"
+    if !DirExist(dir) {
+        txt := "no access"
+        return false
+    }
+    n := 0, names := ""
+    Loop Files dir "\*", "F"
+        n++, names .= (n > 1 ? ", " : "") A_LoopFileName
+    txt := n ? n ": " names : "0"
+    return true
 }
 
 ; ===== FREE SPACE ===== on \\ip\c$ ("75.8 GB"); read only
