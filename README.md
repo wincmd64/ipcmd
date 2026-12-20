@@ -63,19 +63,17 @@ Commands that use [PsExec](https://learn.microsoft.com/sysinternals/downloads/ps
 
 ## Account
 
-Ping needs no account. Everything else runs under the account chosen in the **Account** menu:
+To work in a **workgroup**: **Account → Other user...** and enter the login and password of a local administrator that is the same on all computers (`admin` = `<IP>\admin`). The password is kept only while the program runs.
 
-- **Current user** (default) — the one you are logged on to Windows with.
-- **Other user...** — a login and password, kept only while the program runs; the password never appears in command lines.
+Each target computer needs:
 
-| Situation | Account | Login |
-|---|---|---|
-| Domain, you are a domain admin | Current user | — |
-| Domain, a separate admin account | Other user | `CORP\adm_name` |
-| Workgroup: the same local admin on all computers | Other user | `admin` (= `<IP>\admin`) |
+1. The **Private** network profile.
+2. "File and Printer Sharing" enabled in the firewall.
+3. `LocalAccountTokenFilterPolicy = 1` — otherwise a local admin gets reduced rights over the network.
 
-For local accounts the target computers need the **Private** network profile, file sharing on, the admin shares (C$, ADMIN$) and, for an account other than the built-in Administrator:
-`reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f`
+The [ipcmd-target.ps1](https://github.com/wincmd64/ipcmd/blob/main/ipcmd-target.ps1) script does all of this (and, optionally, creates a separate hidden `IPadmin` account) — run it on the target computer.
+
+In a domain, as a domain admin, nothing needs to be set up (**Current user**); with a separate admin account — **Other user**, `CORP\adm_name`.
 
 ## Keys and mouse
 
