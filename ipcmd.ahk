@@ -935,7 +935,7 @@ CheckPathAt(ip, &txt) {
     static MAX_FILES := 20000                   ; stop counting in huge folders
     p := AdminPath(ip, chkPath)
     if p ~= "[*?]" || InStr(FileExist(p), "D") {
-        n := 0, newest := ""
+        n := 0, newest := 0          ; a number: comparing with "" fails in v2
         Loop Files (p ~= "[*?]" ? p : p "\*"), (p ~= "[*?]" ? "F" : "FR") {
             n++
             if A_LoopFileTimeModified > newest
