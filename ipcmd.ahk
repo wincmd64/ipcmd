@@ -59,6 +59,7 @@ shown    := []              ; hosts currently in the list, row N = shown[N]
 state    := Map()           ; ip -> true (green) / false (red)
 resMap   := Map()           ; ip -> text of the "Mass Result" column
 nbName   := Map()           ; ip -> real computer name (NetBIOS, max 15 chars, upper case)
+nbMac    := Map()           ; ip -> MAC of the adapter that answered (from the same NetBIOS answer)
 fullName := Map()           ; first 15 chars of a short name -> full short name from the CSV
 csvPath  := ""
 job      := 0               ; current ping/free job object, 0 when idle
@@ -96,12 +97,14 @@ colsFitted := false         ; true after "Size ... to fit": window resize keeps 
 ; hidden process, then result: (exitCode, ip, &txt) -> ok; psexec: needs PsExec.
 CMDS := Map(
     "ping",    {},
+    "mac",     {},          ; no work step: the MAC comes with the NetBIOS answer to the ping
     "free",    {direct: FreeAt},
     "check",   {direct: CheckPathAt},
     "tasks",   {direct: TasksAt},
     "copy",    {run: RunCopy,    result: CopyResult},
     "delete",  {run: RunDelete,  result: DeleteResult},
     "user",    {run: RunUser,    result: UserResult,    psexec: true},
+    "office",  {run: RunOffice,  result: OfficeResult,  psexec: true},
     "uptime",  {run: RunUptime,  result: UptimeResult,  psexec: true},
     "build",   {run: RunBuild,   result: BuildResult,   psexec: true},
     "message", {run: RunMessage, result: MessageResult, psexec: true})
@@ -142,15 +145,17 @@ fm.Add("&Refresh`tCtrl+R", (*) => ReloadCsv())
 fm.Add("&Export...", (*) => ExportRtf())
 fm.Add()
 fm.Add("E&xit", (*) => ExitApp())
-; Mass commands work on all VISIBLE rows; the result goes to the "Mass Result" column
+; Mass get / Mass commands work on all VISIBLE rows; the result goes to "Mass Result"
+mg := Menu()
+mg.Add("Get &logged-on user", (*) => StartJob("user"))
+mg.Add("Get &Office logged-on", (*) => StartJob("office"))
+mg.Add("Get &free space", (*) => StartJob("free"))
+mg.Add("Get &uptime", (*) => StartJob("uptime"))
+mg.Add("Get &build", (*) => StartJob("build"))
+mg.Add("Get &tasks", (*) => StartJob("tasks"))
+mg.Add("Get &MAC address", (*) => StartJob("mac"))
+mg.Add("Check &path...", (*) => CheckPathDialog())
 cmm := Menu()
-cmm.Add("Check &logged-on user", (*) => StartJob("user"))
-cmm.Add("Check &free space", (*) => StartJob("free"))
-cmm.Add("Check &uptime", (*) => StartJob("uptime"))
-cmm.Add("Check &build", (*) => StartJob("build"))
-cmm.Add("Check &tasks", (*) => StartJob("tasks"))
-cmm.Add()
-cmm.Add("Check p&ath...", (*) => CheckPathDialog())
 cmm.Add("&Copy...", (*) => CopyDialog())
 cmm.Add("&Delete...", (*) => DeleteDialog())
 cmm.Add("Send &message...", (*) => MessageDialog())
@@ -170,10 +175,11 @@ cpm.Add("Copy &Mass Result", (*) => CopySelected(3))
 mb.Add("&File", fm)
 mb.Add("&Copy", cpm)
 mb.Add("&Account", am)
+mb.Add("Mass &get", mg)
 mb.Add("&Mass commands", cmm)
 mb.Add("&Help", (*) => Run("https://github.com/wincmd64/ipcmd"))
 g.MenuBar := mb
-MenuRightJustify(mb, 5)                 ; "Help" goes to the right edge
+MenuRightJustify(mb, 6)                 ; "Help" goes to the right edge
 
 ; Status bar parts: rows shown | ping/free result | other host
 sb := g.Add("StatusBar")
@@ -202,7 +208,7 @@ if A_Args.Length {
 }
 SetButtons()
 MarkPsExecItems()
-OnMessage(0x117, (wp, *) => (wp = cmm.Handle && MarkPsExecItems(), ""))  ; WM_INITMENUPOPUP: re-check on open
+OnMessage(0x117, (wp, *) => ((wp = mg.Handle || wp = cmm.Handle) && MarkPsExecItems(), ""))  ; WM_INITMENUPOPUP: re-check on open
 if argCsv = ""                          ; the filter of the last session fits only its own list
     edFilter.Text := IniRead(INI_FILE, "Settings", "Filter", "")
 ApplyFilter()
@@ -296,6 +302,7 @@ LoadCsv(path) {
     state.Clear()
     resMap.Clear()
     nbName.Clear()
+    nbMac.Clear()
     SetMassTime("")
     csvPath := path
     SplitPath(path, &name)
@@ -475,19 +482,23 @@ SortHosts(list) {
     if !sortCol || list.Length < 2
         return list
     ; Build "key<TAB>index" lines, sort them, rebuild the array in that order.
-    ; Mass Result: rows with a value (number / size / date) are sorted by it, rows with
-    ; just a text (offline, missing...) always go to the end, sorted by the text
-    ; (both in the chosen direction, so online / offline can be flipped too).
-    vals := "", texts := ""
+    ; Mass Result: rows with a value (number / size / date) first, sorted by it; then the
+    ; other successful rows (e-mails, names...) by the text - both in the chosen direction;
+    ; failed rows (red: offline, denied...) always at the end, grouped by the reason
+    ; (not after Ping: there online / offline is all there is, so it flips like any text).
+    vals := "", texts := "", fails := ""
     for i, h in list {
         k := SortKey(h)
-        if sortCol = 3 && SubStr(k, 1, 1) = "~"
+        if sortCol = 3 && lastMode != "ping" && state.Has(sk := Key(h)) && !state[sk]
+            fails .= (SubStr(k, 1, 1) = "~" ? SubStr(k, 2) : k) "`t" i "`n"
+        else if sortCol = 3 && SubStr(k, 1, 1) = "~"
             texts .= SubStr(k, 2) "`t" i "`n"
         else
             vals .= k "`t" i "`n"
     }
+    dir := sortDesc ? "R" : ""
     out := []
-    for part in [Sort(RTrim(vals, "`n"), sortDesc ? "R" : ""), Sort(RTrim(texts, "`n"), sortDesc ? "R" : "")]
+    for part in [Sort(RTrim(vals, "`n"), dir), Sort(RTrim(texts, "`n"), dir), Sort(RTrim(fails, "`n"))]
         Loop Parse part, "`n"
             if A_LoopField != ""
                 out.Push(list[Integer(StrSplit(A_LoopField, "`t")[2])])
@@ -557,6 +568,7 @@ StartJob(mode) {
     AddFilterHistory()          ; the filter was really used - keep it in the list
     state.Clear()
     nbName.Clear()
+    nbMac.Clear()
     resMap.Clear()
     SetMassTime("")
     if mode != "ping"
@@ -595,6 +607,8 @@ JobTick() {
             job.nbLast := A_TickCount
         if job.mode = "ping"
             FinishIp(ip, true, "online")
+        else if job.mode = "mac"                    ; replaced by NbReceive when the answer comes
+            FinishIp(ip, true, "no NetBIOS answer")
         else if !job.cancel
             job.workQueue.Push(ip)
     }
@@ -1278,6 +1292,29 @@ BuildResult(code, ip, &txt) {
     return true
 }
 
+; Office accounts of the users logged on now: the e-mails Office keeps in each
+; loaded profile (HKU\<SID>\...\Office\16.0\Common\Identity\Identities)
+RunOffice(ip) {
+    static ps := "
+    (
+    $ErrorActionPreference = 'SilentlyContinue'
+    $m = Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object {
+        Get-ChildItem ('Registry::' + $_.Name + '\Software\Microsoft\Office\16.0\Common\Identity\Identities') |
+            ForEach-Object { (Get-ItemProperty $_.PSPath).EmailAddress } }
+    'OFFICE|' + (($m | Where-Object { $_ } | Sort-Object -Unique) -join ', ')
+    )"
+    return StartToFile(PsExecPS(ip, ps), OutFile("office", ip))
+}
+
+OfficeResult(code, ip, &txt) {
+    if !RegExMatch(TakeOut("office", ip), "OFFICE\|([^\r\n]*)", &m) {
+        txt := "failed (" code ")"
+        return false
+    }
+    txt := m[1] != "" ? m[1] : "no Office account"
+    return true
+}
+
 ; Logged-on user: "query user"
 RunUser(ip) => StartToFile(PsExecCmd() ' \\' ip ' -s query.exe user', OutFile("user", ip))
 
@@ -1359,9 +1396,21 @@ NbReceive(s) {
             continue
         ip := NumGet(from, 4, "uchar") "." NumGet(from, 5, "uchar") "."
             . NumGet(from, 6, "uchar") "." NumGet(from, 7, "uchar")
-        ; Answer: 56-byte header, name count, then 18-byte entries (15 name + suffix + 2 flags).
+        ; Answer: 56-byte header, name count, then 18-byte entries (15 name + suffix + 2 flags),
+        ; then the statistics starting with the MAC (unit ID) of the adapter that answered.
         ; The computer name is the unique (non-group) entry with suffix 0x00.
-        Loop NumGet(buf, 56, "uchar") {
+        cnt := NumGet(buf, 56, "uchar"), mo := 57 + cnt * 18
+        if mo + 6 <= n {
+            mac := ""
+            Loop 6
+                mac .= (A_Index > 1 ? "-" : "") Format("{:02X}", NumGet(buf, mo + A_Index - 1, "uchar"))
+            if mac != "00-00-00-00-00-00" {
+                nbMac[ip] := mac
+                if job && job.mode = "mac" && resMap.Has(ip)
+                    resMap[ip] := mac, got := true
+            }
+        }
+        Loop cnt {
             off := 57 + (A_Index - 1) * 18
             if off + 18 > n
                 break
@@ -1492,7 +1541,7 @@ RedrawList() {
 ; Menus are enabled only when a file is loaded and no job is running
 SetButtons() {
     idle := !job, loaded := idle && csvPath != ""
-    for name, on in Map("&Account", idle, "&Mass commands", loaded)
+    for name, on in Map("&Account", idle, "Mass &get", loaded, "&Mass commands", loaded)
         on ? mb.Enable(name) : mb.Disable(name)
     for name, on in Map("&Open`tCtrl+O", idle, "&Refresh`tCtrl+R", loaded, "&Export...", loaded)
         on ? fm.Enable(name) : fm.Disable(name)
@@ -1826,8 +1875,9 @@ Base64Utf16(str) {
 ; (Standard menus cannot color the item text; a colored icon keeps the native look.)
 MarkPsExecItems() {
     dot := PsExecDot()
-    for name in ["Check &logged-on user", "Check &uptime", "Check &build", "Send &message..."]
-        cmm.SetIcon(name, dot)
+    for name in ["Get &logged-on user", "Get &Office logged-on", "Get &uptime", "Get &build"]
+        mg.SetIcon(name, dot)
+    cmm.SetIcon("Send &message...", dot)
 }
 
 PsExecDot() {
