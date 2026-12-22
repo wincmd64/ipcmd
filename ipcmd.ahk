@@ -165,15 +165,16 @@ am.Add("&Current user", (*) => SetCurrentUser())
 am.Add("&Other user...", (*) => OtherUserDialog())
 am.Check("&Current user")
 mb := MenuBar()
-; Copy: the selected rows, whole or one column (one value per line)
+; Selection: copy the selected rows, whole or one column (one value per line);
+; the items are gray while nothing is selected (see MenuPopup)
 cpm := Menu()
-cpm.Add("Copy &line`tCtrl+C", (*) => CopySelected())
+cpm.Add("Copy &line(s)`tCtrl+C", (*) => CopySelected())
 cpm.Add()
 cpm.Add("Copy &name", (*) => CopySelected(1))
 cpm.Add("Copy &IP", (*) => CopySelected(2))
 cpm.Add("Copy &Mass Result", (*) => CopySelected(3))
 mb.Add("&File", fm)
-mb.Add("&Copy", cpm)
+mb.Add("&Selection", cpm)
 mb.Add("&Account", am)
 mb.Add("Mass &get", mg)
 mb.Add("&Mass commands", cmm)
@@ -208,7 +209,7 @@ if A_Args.Length {
 }
 SetButtons()
 MarkPsExecItems()
-OnMessage(0x117, (wp, *) => ((wp = mg.Handle || wp = cmm.Handle) && MarkPsExecItems(), ""))  ; WM_INITMENUPOPUP: re-check on open
+OnMessage(0x117, MenuPopup)             ; WM_INITMENUPOPUP: a menu is about to open
 if argCsv = ""                          ; the filter of the last session fits only its own list
     edFilter.Text := IniRead(INI_FILE, "Settings", "Filter", "")
 ApplyFilter()
@@ -1518,8 +1519,11 @@ LV_DblClick(ctrl, lParam) {
         return
     h := shown[row]
     v := col = 1 ? ShownName(h) : col = 2 ? h.ip : ResText(h)
-    if v != ""
-        A_Clipboard := v
+    if v = ""
+        return
+    A_Clipboard := v
+    ToolTip("Copied!")                      ; short confirmation at the cursor
+    SetTimer(() => ToolTip(), -500)
 }
 
 ; Makes the ListView header font bold (same face and size as the list)
@@ -1873,6 +1877,17 @@ Base64Utf16(str) {
 
 ; PsExec items get a dot: blue = PsExec64.exe found, red = not found (offers download).
 ; (Standard menus cannot color the item text; a colored icon keeps the native look.)
+; Right before a menu opens: PsExec dots up to date; Selection items only with a selection
+MenuPopup(wp, *) {
+    if wp = mg.Handle || wp = cmm.Handle
+        MarkPsExecItems()
+    else if wp = cpm.Handle {
+        any := lv.GetCount("S") > 0
+        for name in ["Copy &line(s)`tCtrl+C", "Copy &name", "Copy &IP", "Copy &Mass Result"]
+            any ? cpm.Enable(name) : cpm.Disable(name)
+    }
+}
+
 MarkPsExecItems() {
     dot := PsExecDot()
     for name in ["Get &logged-on user", "Get &Office logged-on", "Get &uptime", "Get &build"]
