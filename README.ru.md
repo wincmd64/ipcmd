@@ -31,7 +31,7 @@
 
 | Команда | Что делает | Чем |
 |---|---|---|
-| Get logged-on user | Кто залогинен (консоль / RDP) | `query user` через PsExec |
+| Get logged-on user | Кто залогинен (консоль / RDP) и время входа | `query user` через PsExec |
 | Get Office logged-on | Учётки Office (e-mail) пользователей, которые сейчас вошли на компьютер | PowerShell через PsExec |
 | Get free space | Свободное место на C: | `\\host\C$` |
 | Get uptime | Время с последней перезагрузки (с учётом быстрого запуска) | PowerShell через PsExec |

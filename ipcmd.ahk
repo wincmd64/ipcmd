@@ -42,7 +42,7 @@ PING_TIMEOUT := 1000        ; ms to wait for a ping reply
 PORT_TIMEOUT := 1000        ; ms to wait for TCP 445 before any work on a computer
 NB_WAIT      := 1000        ; ms to wait for NetBIOS name answers after the last request
 MAX_PARALLEL := 64          ; ping processes running at the same time
-WORK_PARALLEL := 8          ; mass command processes running at the same time
+WORK_PARALLEL := 16         ; mass command processes running at the same time
 COLOR_OK     := 0xC8F0C8    ; pale green (COLORREF is 0xBBGGRR)
 COLOR_FAIL   := 0xCDCDFA    ; pale red
 COLOR_OTHER  := 0xC04000    ; text color of rows where another computer answered (blue)
@@ -1316,25 +1316,57 @@ OfficeResult(code, ip, &txt) {
     return true
 }
 
-; Logged-on user: "query user"
-RunUser(ip) => StartToFile(PsExecCmd() ' \\' ip ' -s query.exe user', OutFile("user", ip))
+; Logged-on user: "query user" for the sessions, plus the Security log for the last time
+; each user typed the password: event 4624, logon type 2 = logon, 7 = unlock (after
+; Win+L), 10 = RDP logon / reconnect, 11 = cached (e.g. an unlock without the domain). Logon auditing is on by
+; default. Up to 300 newest such events are read; DWM-* / UMFD-* are system logons.
+RunUser(ip) {
+    static ps := "
+    (
+    $ErrorActionPreference = 'SilentlyContinue'
+    query.exe user
+    'BOOT|{0:yyyyMMddHHmmss}' -f (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $x = '*[System[EventID=4624] and EventData[Data[@Name=''LogonType'']=''2'' or Data[@Name=''LogonType'']=''7'' or Data[@Name=''LogonType'']=''10'' or Data[@Name=''LogonType'']=''11'']]'
+    $seen = @{}
+    Get-WinEvent -LogName Security -FilterXPath $x -MaxEvents 300 | ForEach-Object {
+        $u = $_.Properties[5].Value; $t = $_.Properties[8].Value      # TargetUserName, LogonType
+        if ($u -and $u -notmatch '^(DWM|UMFD)-' -and -not $seen[$u]) {
+            $seen[$u] = 1
+            'LAST|{0}|{1}|{2:yyyyMMddHHmmss}' -f $u, $t, $_.TimeCreated
+        }
+    }
+    )"
+    return StartToFile(PsExecPS(ip, ps), OutFile("user", ip))
+}
 
-; The output is checked first (the exit code alone is not reliable): a header line
-; (in the Windows language), then one line per session, the user name is the first
-; word (">" marks the session query ran in)
+; "query user" output: a header line (in the Windows language), then one line per
+; session, the user name is the first word (">" marks the current session), the last
+; column is the logon time. "LAST|user|type|time" lines: the last password entry.
+; Result: "ivanov (unlocked 23.12.2026 10:05)"; without a log entry - the session logon
+; time as that Windows writes it.
 UserResult(code, ip, &txt) {
     text := TakeOut("user", ip, "CP" DllCall("GetOEMCP", "uint"))   ; console code page
+    ; a log entry older than the last boot is stale (e.g. logon auditing was turned off)
+    last := Map(), last.CaseSense := "Off"
+    boot := RegExMatch(text, "BOOT\|(\d{14})", &b) ? b[1] : ""
+    Loop Parse text, "`n", "`r"
+        if RegExMatch(A_LoopField, "^LAST\|([^|]+)\|(\d+)\|(\d{14})", &m) && (boot = "" || m[3] >= boot)
+            last[m[1]] := (m[2] = 2 ? "logon " : m[2] = 10 ? "RDP " : "unlocked ") FormatTime(m[3], "dd.MM.yyyy HH:mm")
     txt := "", seen := Map(), first := true
     Loop Parse text, "`n", "`r" {
-        if (line := Trim(A_LoopField, " >`t")) = ""
+        if (line := Trim(A_LoopField, " >`t")) = "" || line ~= "^(LAST|BOOT)\|"
             continue
         if first {                          ; the header
             first := false
             continue
         }
         name := StrSplit(line, [" ", "`t"])[1]
+        if last.Has(name)
+            t := " (" last[name] ")"
+        else
+            t := RegExMatch(line, "(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)\s*$", &m) ? " (logon " m[1] ")" : ""
         if !seen.Has(name)
-            seen[name] := true, txt .= (txt = "" ? "" : ", ") name
+            seen[name] := true, txt .= (txt = "" ? "" : ", ") name t
     }
     if txt != ""
         return true
