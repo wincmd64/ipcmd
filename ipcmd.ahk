@@ -43,6 +43,7 @@ PORT_TIMEOUT := 1000        ; ms to wait for TCP 445 before any work on a comput
 NB_WAIT      := 1000        ; ms to wait for NetBIOS name answers after the last request
 MAX_PARALLEL := 64          ; ping processes running at the same time
 WORK_PARALLEL := 16         ; mass command processes running at the same time
+WORK_TIMEOUT := 300000      ; ms: a mass command process still running after that is stopped
 COLOR_OK     := 0xC8F0C8    ; pale green (COLORREF is 0xBBGGRR)
 COLOR_FAIL   := 0xCDCDFA    ; pale red
 COLOR_OTHER  := 0xC04000    ; text color of rows where another computer answered (blue)
@@ -74,8 +75,11 @@ delDays  := Integer(IniRead(INI_FILE, "Settings", "DeleteDays", "3"))
 delRec   := IniRead(INI_FILE, "Settings", "DeleteSubfolders", "1") = "1" ; ... also in subfolders
 delSelf  := IniRead(INI_FILE, "Settings", "DeleteFolderItself", "0") = "1"  ; else only its content
 delTest  := IniRead(INI_FILE, "Settings", "DeleteTestRun", "0") = "1"      ; only count, delete nothing
-chkPath  := IniRead(INI_FILE, "Settings", "CheckPath", "")
+chkHist  := LoadHistory("CheckPath")         ; last 5 Check path / Run command, newest first
+chkPath  := chkHist.Length ? chkHist[1] : ""
 msgText  := StrReplace(IniRead(INI_FILE, "Settings", "MessageText", ""), "\n", "`n")   ; "\n" = new line
+runHist  := LoadHistory("RunCommand")
+runCmd   := runHist.Length ? runHist[1] : ""
 psexecPath := ""            ; PsExec path, set by EnsurePsExec
 ; Last 5 filters (drop-down list of the filter field), newest first
 filterHist := []
@@ -107,7 +111,8 @@ CMDS := Map(
     "office",  {run: RunOffice,  result: OfficeResult,  psexec: true},
     "uptime",  {run: RunUptime,  result: UptimeResult,  psexec: true},
     "build",   {run: RunBuild,   result: BuildResult,   psexec: true},
-    "message", {run: RunMessage, result: MessageResult, psexec: true})
+    "message", {run: RunMessage, result: MessageResult, psexec: true},
+    "run",     {run: RunCommand, result: CommandResult, psexec: true})
 
 ; ---------- GUI ----------
 g := Gui("+Resize +MinSize520x300", "IP Commander")
@@ -156,6 +161,7 @@ mg.Add("Get &tasks", (*) => StartJob("tasks"))
 mg.Add("Get &MAC address", (*) => StartJob("mac"))
 mg.Add("Check &path...", (*) => CheckPathDialog())
 cmm := Menu()
+cmm.Add("&Run command...", (*) => CommandDialog())
 cmm.Add("&Copy...", (*) => CopyDialog())
 cmm.Add("&Delete...", (*) => DeleteDialog())
 cmm.Add("Send &message...", (*) => MessageDialog())
@@ -427,6 +433,16 @@ ParseFilter(text) {
     return tokens
 }
 
+; Text matches the filter tokens (ParseFilter): any substring token or wildcard pattern
+MatchText(v, tokens) {
+    if !tokens.Length
+        return true
+    for tk in tokens
+        if tk.HasOwnProp("sub") ? InStr(v, tk.sub) : v ~= tk.rx
+            return true
+    return false
+}
+
 MatchHost(h, tokens) {
     if !tokens.Length
         return true
@@ -561,7 +577,7 @@ StartJob(mode) {
     if !CanStart() || CMDS[mode].HasOwnProp("psexec") && !EnsurePsExec()
         return
     seen := Map(), queue := []
-    for h in shown
+    for h in TargetRows()
         if (k := Key(h)) != "" && !seen.Has(k) && !IsMe(h.ip)
             seen[k] := true, queue.Push(k)
     if !queue.Length
@@ -623,11 +639,20 @@ JobTick() {
     }
 
     ; Finished command processes
-    for hProc, ip in job.workRunning.Clone() {
-        if (code := ProcDone(hProc)) = ""
+    for hProc, w in job.workRunning.Clone() {
+        if (code := ProcDone(hProc)) = "" {
+            if A_TickCount - w.start < WORK_TIMEOUT
+                continue
+            ; too long: stop the whole local process tree (cmd > PsExec); what PsExec
+            ; started on the computer may still finish there
+            RunWait('taskkill /T /F /PID ' DllCall("GetProcessId", "ptr", hProc), , "Hide")
+            DllCall("CloseHandle", "ptr", hProc)
+            job.workRunning.Delete(hProc)
+            FinishIp(w.ip, false, "timeout")
             continue
+        }
         job.workRunning.Delete(hProc)
-        FinishIp(ip, job.cmd.result.Call(code, ip, &txt), txt)
+        FinishIp(w.ip, job.cmd.result.Call(code, w.ip, &txt), txt)
     }
 
     ; Next computer of the work queue (one per tick)
@@ -638,7 +663,7 @@ JobTick() {
         else if job.cmd.HasOwnProp("direct")        ; short, so right here (blocking)
             FinishIp(ip, job.cmd.direct.Call(ip, &txt), txt)
         else if hProc := job.cmd.run.Call(ip)
-            job.workRunning[hProc] := ip
+            job.workRunning[hProc] := {ip: ip, start: A_TickCount}
         else
             FinishIp(ip, false, "error")
     }
@@ -727,12 +752,19 @@ ProcDone(hProc) {
     return code
 }
 
-; Esc: stop after the hosts that are already in work
+; Esc: no new computers; the command processes already running are stopped right away
+; (local process tree; what PsExec started on a computer may still go on there)
 CancelJob() {
     if !job || job.cancel
         return
     job.cancel := true
     job.workQueue := []
+    for hProc, w in job.workRunning.Clone() {
+        RunWait('taskkill /T /F /PID ' DllCall("GetProcessId", "ptr", hProc), , "Hide")
+        DllCall("CloseHandle", "ptr", hProc)
+        job.workRunning.Delete(hProc)
+        FinishIp(w.ip, false, "stopped")
+    }
     UpdateStatus()
 }
 
@@ -789,7 +821,7 @@ NewDialog(title) {
 ; OK / Cancel (Esc and the close box = Cancel). With redRows: the red confirmation text
 ; under the buttons is added and returned (so the second OK is at the same place).
 DialogButtons(d, onOk, onCancel, redRows := 0, x := "x350") {
-    d.Add("Button", x " y+16 w80 Default", "OK").OnEvent("Click", onOk)
+    d.Add("Button", x " y+16 w80 Default vOK", "OK").OnEvent("Click", onOk)
     d.Add("Button", "x+10 yp w80", "Cancel").OnEvent("Click", onCancel)
     d.OnEvent("Escape", onCancel)
     d.OnEvent("Close", onCancel)
@@ -909,19 +941,21 @@ CheckPathDialog() {
         return
     d := NewDialog("Check path")
     d.Add("Text", , "Path on each target computer: a folder, a file or a mask like C:\Folder\*.cer")
-    ePath := d.Add("Edit", "w520", chkPath)
+    ePath := d.Add("ComboBox", "w520", chkHist)     ; the last 5 paths
+    ePath.Text := chkPath
     DialogButtons(d, Ok, Close)
     RunDialog(d)
 
     Close(*) {
-        global chkPath := Trim(ePath.Value)
+        global chkPath := Trim(ePath.Text)
         CloseDialog(d)
     }
 
     Ok(*) {
-        global chkPath := Trim(ePath.Value)
+        global chkPath := Trim(ePath.Text)
         if (err := LocalPathError(chkPath)) != ""
             return MsgBox(err, "Check path", "Icon! Owner" d.Hwnd)
+        PushHistory(chkHist, chkPath)
         CloseDialog(d)
         StartJob("check")
     }
@@ -1082,16 +1116,27 @@ ShowProtected(owner) {
 
 ; "197 computers (221 visible rows, 24 duplicate IPs)" or "5 computers (visible rows)"
 CountText() {
-    n := UniqueIps(), rows := 0
-    for h in shown
+    n := UniqueIps(TargetRows()), rows := 0, what := lv.GetCount("S") > 1 ? "selected rows" : "visible rows"
+    for h in TargetRows()
         rows += Key(h) != "" && !IsMe(h.ip)
-    return n " computers " (rows > n ? "(" rows " visible rows, " rows - n " duplicates)" : "(visible rows)")
+    return n " computers " (rows > n ? "(" rows " " what ", " rows - n " duplicates)" : "(" what ")")
+}
+
+; What Ping and the mass commands work on: the selected rows if 2+ are selected,
+; else all visible rows
+TargetRows() {
+    if lv.GetCount("S") < 2
+        return shown
+    rows := [], r := 0
+    while r := lv.GetNext(r)
+        rows.Push(shown[r])
+    return rows
 }
 
 ; Number of different IPs (or names without IP) among the visible rows - each is processed once
-UniqueIps() {
+UniqueIps(rows?) {
     seen := Map()
-    for h in shown
+    for h in rows ?? shown
         if (k := Key(h)) != "" && !IsMe(h.ip)
             seen[k] := true
     return seen.Count
@@ -1182,8 +1227,14 @@ MessageDialog() {
     d.Add("Text", , "Message to all users logged on to each computer (Enter = new line):")
     eText := d.Add("Edit", "w520 r5 WantReturn", StrReplace(msgText, "`n", "`r`n"))
     red := DialogButtons(d, Ok, Close, 2)
-    eText.OnEvent("Change", Disarm.Bind(red))
+    eText.OnEvent("Change", Changed)
+    Changed()
     RunDialog(d)
+
+    Changed(*) {                            ; OK is gray while the text is empty
+        d["OK"].Enabled := Trim(eText.Value, " `t`r`n") != ""
+        Disarm(red)
+    }
 
     ; lines kept, extra spaces and empty lines at the ends removed;
     ; no double quotes (the text goes into a command line)
@@ -1200,8 +1251,6 @@ MessageDialog() {
 
     Ok(*) {
         Save()
-        if msgText = ""
-            return MsgBox("Type the message first.", "Send message", "Icon! Owner" d.Hwnd)
         if !Confirmed(red, "Send it to " CountText() "?")
             return
         CloseDialog(d)
@@ -1221,6 +1270,52 @@ RunMessage(ip) {
 ; exit code of msg.exe: 0 = shown, 1 = no user session; other = PsExec could not run it
 MessageResult(code, ip, &txt) {
     txt := code = 0 ? "sent" : code = 1 ? "nobody logged on" : "failed (" code ")"
+    return code = 0
+}
+
+; Run command: any cmd.exe command on each computer as SYSTEM (like "Run CMD" by right
+; click), e.g. start /wait \\server\share\setup.exe /S. Result: its exit code;
+; stopped after WORK_TIMEOUT.
+CommandDialog() {
+    if !CanStart() || !EnsurePsExec()
+        return
+    d := NewDialog("Run command")
+    d.Add("Text", , "Command for cmd.exe on each computer (as SYSTEM, up to " WORK_TIMEOUT // 60000 " min):")
+    eCmd := d.Add("ComboBox", "w520", runHist)      ; the last 5 commands
+    eCmd.Text := runCmd
+    red := DialogButtons(d, Ok, Close, 2)
+    eCmd.OnEvent("Change", Changed)
+    Changed()
+    RunDialog(d)
+
+    Changed(*) {                            ; OK is gray while the field is empty
+        d["OK"].Enabled := Trim(eCmd.Text) != ""
+        Disarm(red)
+    }
+
+    Close(*) {
+        global runCmd := Trim(eCmd.Text)
+        CloseDialog(d)
+    }
+
+    Ok(*) {
+        global runCmd := Trim(eCmd.Text)
+        if !Confirmed(red, "Run it on " CountText() "?")
+            return
+        PushHistory(runHist, runCmd)
+        CloseDialog(d)
+        StartJob("run")
+    }
+}
+
+; As by hand: PsExec \\ip -s cmd /c <command> (no local cmd in between, so & | " reach
+; the remote cmd as typed); PsExec returns the exit code of the command. An installer
+; needs its silent switch (e.g. /S), else it waits on an invisible window till the timeout.
+RunCommand(ip) => StartHidden(PsExecCmd() ' \\' ip ' -s cmd /c ' runCmd)
+
+; "exit 0" is green, any other code red
+CommandResult(code, ip, &txt) {
+    txt := "exit " code
     return code = 0
 }
 
@@ -1267,7 +1362,7 @@ FmtUptime(min) {
          : min " min"
 }
 
-; Windows build: "Win11 23H2 22631.4602" - the revision (UBR) grows with each monthly
+; Windows build: "Win11 x64 23H2 22631.4602" - the revision (UBR) grows with each monthly
 ; cumulative update and changes only after the restart; "reboot pending" = an update
 ; is installed and waits for it (Windows Update or component servicing flag)
 RunBuild(ip) {
@@ -1279,13 +1374,14 @@ RunBuild(ip) {
     $ver = if ($k.DisplayVersion) { $k.DisplayVersion } else { $k.ReleaseId }
     $rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
           (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
-    'BUILD|{0}|{1}|{2}|{3}|{4}' -f $os, $ver, $k.CurrentBuild, $k.UBR, $rb
+    $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'x64' } 'ARM64' { 'ARM64' } default { 'x86' } }
+    'BUILD|{0} {1}|{2}|{3}|{4}|{5}' -f $os, $arch, $ver, $k.CurrentBuild, $k.UBR, $rb
     )"
     return StartToFile(PsExecPS(ip, ps), OutFile("build", ip))
 }
 
 BuildResult(code, ip, &txt) {
-    if !RegExMatch(TakeOut("build", ip), "BUILD\|(\w*)\|(\w*)\|(\d+)\|(\d*)\|(\w+)", &m) {
+    if !RegExMatch(TakeOut("build", ip), "BUILD\|([\w ]*)\|(\w*)\|(\d+)\|(\d*)\|(\w+)", &m) {
         txt := "failed (" code ")"
         return false
     }
@@ -1605,7 +1701,8 @@ UpdateStatus() {
     }
     r := RowSummary()
     sb.SetText(" Shown " lv.GetCount() " of " hosts.Length " (" UniqueIps() " unique IPs)", 1)
-    sb.SetText(" " (!job ? r.main : job.cancel ? "stopping..." : job.mode " " job.done " / " job.queue.Length), 2)
+    sb.SetText(" " (!job ? r.main : job.cancel ? "stopping..." : job.mode " " job.done " / " job.queue.Length
+        . "  (" FormatTime(DateAdd(20000101, (A_TickCount - job.start) // 1000, "Seconds"), "m:ss") ")"), 2)
     sb.SetText(r.other ? " other host " r.other : "", 3)
     sb.SetText(SelectedText(), 4)
 }
@@ -1734,8 +1831,10 @@ LV_ContextMenu(ctrl, row, isRightClick, x, y) {
     cm.Add("Open C$`tEnter", (*) => OpenAdminShare(cur))
     cm.Default := "Open C$`tEnter"                     ; bold, also on Enter (RowDefaultAction)
     cm.Add("Check WU", (*) => CheckWsus(cur))
+    cm.Add("Installed programs", (*) => ShowPrograms(cur))
     dot := PsExecDot()                          ; blue / red: PsExec found or not
     cm.SetIcon("Check WU", dot)
+    cm.SetIcon("Installed programs", dot)
     for c in CUSTOM_COMMANDS {
         if c[1] = "-"
             cm.Add()
@@ -1854,6 +1953,84 @@ RunCustom(h, cmd) {
         MsgBox("Cannot run:`n" cmd "`n`n" e.Message, "IP Commander", "Icon!")
 }
 
+; Installed programs of the remote computer (what "Programs and Features" shows: 64- and
+; 32-bit, plus the ones installed per user; system components and updates left out),
+; in a window: Name | Version. Read in the background - the window opens when done.
+ShowPrograms(h) {
+    static ps := "
+    (
+    $ErrorActionPreference = 'SilentlyContinue'
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $k = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+           'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $k += Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } |
+        ForEach-Object { 'Registry::' + $_.Name + '\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' }
+    Get-ItemProperty $k | Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName } |
+        ForEach-Object { 'APP|' + $_.DisplayName.Trim() + '|' + $_.DisplayVersion } | Sort-Object -Unique
+    )"
+    if (t := Target(h)) = "" || !EnsurePsExec()
+        return
+    name := ShownName(h) != "" ? ShownName(h) : h.ip
+    if !hProc := StartToFile(PsExecPS(t, ps), OutFile("apps", t))
+        return MsgBox("Cannot start PsExec.", "IP Commander", "Icon!")
+    ToolTip("Reading the installed programs of " name "...")
+    SetTimer(Done, 300)
+
+    Done() {
+        if (code := ProcDone(hProc)) = ""
+            return
+        SetTimer(Done, 0)
+        ToolTip()
+        apps := []
+        Loop Parse TakeOut("apps", t, "UTF-8"), "`n", "`r"
+            if RegExMatch(A_LoopField, "^APP\|([^|]*)\|(.*)$", &m)
+                apps.Push([m[1], m[2]])
+        if !apps.Length
+            return MsgBox("Could not read the programs of " name " (" code ").", "IP Commander", "Icon!")
+        pg := Gui("+Resize", "Installed programs - " name)
+        pg.SetFont("s10", "Segoe UI")
+        ef := pg.Add("Edit", "w640")                ; filter, same rules as the main one
+        SendMessage(0x1501, true, StrPtr("Filter: part of the name or version, * = wildcard, comma = OR"), ef)   ; EM_SETCUEBANNER
+        lv2 := pg.Add("ListView", "w640 h520", ["Name", "Version"])
+        ef.OnEvent("Change", Fill)
+        Fill()
+        lv2.ModifyCol(2, "Auto")                    ; Version: by its content (not AutoHdr:
+        w2 := Min(Max(SendMessage(0x101D, 1, 0, lv2), 80), 160)   ; fills the rest); a very long
+                                                ; version is cut, the name matters more
+        lv2.ModifyCol(2, w2)
+        FitName()
+        pg.OnEvent("Escape", (*) => pg.Destroy())
+        pg.OnEvent("Size", Resize)
+        pg.Show()
+
+        Fill(*) {
+            tokens := ParseFilter(ef.Value)
+            lv2.Opt("-Redraw")
+            lv2.Delete()
+            for a in apps
+                if MatchText(a[1] " " a[2], tokens)
+                    lv2.Add(, a[1], a[2])
+            lv2.Opt("+Redraw")
+            pg.Title := "Installed programs - " name " (" (lv2.GetCount() < apps.Length ? lv2.GetCount() " of " : "") apps.Length ")"
+        }
+
+        Resize(gg, mm, w, hh) {
+            if mm = -1
+                return
+            ef.Move(, , w - 20)
+            lv2.GetPos(, &y)
+            lv2.Move(, , w - 20, hh - y - 10)
+            FitName()
+        }
+
+        FitName() {                             ; Name = client width minus Version
+            rc := Buffer(16)
+            DllCall("GetClientRect", "ptr", lv2.Hwnd, "ptr", rc)
+            lv2.ModifyCol(1, NumGet(rc, 8, "int") - w2)
+        }
+    }
+}
+
 ; Windows Update / WSUS state of the remote computer, printed as text in a console
 ; (PowerShell via PsExec; read only)
 CheckWsus(h) {
@@ -1937,6 +2114,7 @@ MarkPsExecItems() {
     for name in ["Get &logged-on user", "Get &Office logged-on", "Get &uptime", "Get &build"]
         mg.SetIcon(name, dot)
     cmm.SetIcon("Send &message...", dot)
+    cmm.SetIcon("&Run command...", dot)
 }
 
 PsExecDot() {
@@ -2093,8 +2271,9 @@ SaveSettings(*) {
         IniWrite(delRec ? 1 : 0, INI_FILE, "Settings", "DeleteSubfolders")
         IniWrite(delSelf ? 1 : 0, INI_FILE, "Settings", "DeleteFolderItself")
         IniWrite(delTest ? 1 : 0, INI_FILE, "Settings", "DeleteTestRun")
-        IniWrite(chkPath, INI_FILE, "Settings", "CheckPath")
+        SaveHistory(chkHist, "CheckPath")
         IniWrite(StrReplace(msgText, "`n", "\n"), INI_FILE, "Settings", "MessageText")
+        SaveHistory(runHist, "RunCommand")
     }
 }
 
@@ -2119,18 +2298,39 @@ LoadCustomCommands() {
 }
 
 ; Puts the current filter on top of the drop-down list (max 5, no duplicates)
-AddFilterHistory() {
-    t := Trim(edFilter.Text)
-    if t = "" || (filterHist.Length && filterHist[1] = t)
-        return
-    for i, v in filterHist
+; History lists (filter, Check path, Run command): the last 5, newest first, in the ini
+; as <Key>1..<Key>5
+LoadHistory(key) {
+    h := []
+    Loop 5
+        if (v := IniRead(INI_FILE, "Settings", key A_Index, "")) != ""
+            h.Push(v)
+    return h
+}
+
+SaveHistory(h, key) {
+    Loop 5
+        IniWrite(h.Length >= A_Index ? h[A_Index] : "", INI_FILE, "Settings", key A_Index)
+}
+
+; Moves t to the top of the list h (max 5); false if it was already there
+PushHistory(h, t) {
+    if t = "" || (h.Length && h[1] = t)
+        return false
+    for i, v in h
         if v = t {
-            filterHist.RemoveAt(i)
+            h.RemoveAt(i)
             break
         }
-    filterHist.InsertAt(1, t)
-    while filterHist.Length > 5
-        filterHist.Pop()
+    h.InsertAt(1, t)
+    while h.Length > 5
+        h.Pop()
+    return true
+}
+
+AddFilterHistory() {
+    if !PushHistory(filterHist, Trim(edFilter.Text))
+        return
     cur := edFilter.Text                    ; Delete() also clears the edit part
     edFilter.Delete()
     edFilter.Add(filterHist)
