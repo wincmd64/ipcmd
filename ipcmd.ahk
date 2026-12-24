@@ -94,6 +94,7 @@ altUser  := ""              ; Account > Other user: login ("" = the current user
 altPass   := ""              ; ... and password; both only in memory, never saved
 altConns  := Map()           ; IPs with an open \\ip\IPC$ connection made with these credentials
 massTime := ""              ; "09:40:52" - when the last mass command finished (column header)
+progWins := Map()           ; Installed programs windows: hwnd -> their ListView (Ctrl+A / Ctrl+C)
 colsFitted := false         ; true after "Size ... to fit": window resize keeps column widths
 
 ; Mass commands: what each one does on a computer (after the ping, the TCP 445 check and
@@ -241,6 +242,12 @@ NumpadEnter::StartJob("ping")
 ; ---------- HOTKEYS (filter drop-down list is open): Del removes the highlighted entry ----------
 #HotIf WinActive("ahk_id " g.Hwnd) && SendMessage(0x157, 0, 0, edFilter)   ; CB_GETDROPPEDSTATE
 Del::DeleteFilterHistoryItem()
+#HotIf
+
+; ---------- HOTKEYS (Installed programs window, its list has focus) ----------
+#HotIf ProgList()
+^a::ProgList().Modify(0, "Select")
+^c::CopyProgs(ProgList())
 #HotIf
 
 ; ---------- HOTKEYS (only when the list has focus) ----------
@@ -431,6 +438,23 @@ ParseFilter(text) {
             tokens.Push({sub: part})
     }
     return tokens
+}
+
+; ListView of the active Installed programs window if it has focus, else ""
+ProgList() {
+    if !progWins.Has(h := WinExist("A"))
+        return ""
+    try return ControlGetFocus(h) = progWins[h].Hwnd ? progWins[h] : ""
+    return ""
+}
+
+; Selected rows of an Installed programs list: "Name<TAB>Version" per line
+CopyProgs(l) {
+    out := "", row := 0
+    while row := l.GetNext(row)
+        out .= l.GetText(row, 1) "`t" l.GetText(row, 2) "`r`n"
+    if out != ""
+        A_Clipboard := out
 }
 
 ; Text matches the filter tokens (ParseFilter): any substring token or wildcard pattern
@@ -1999,9 +2023,16 @@ ShowPrograms(h) {
                                                 ; version is cut, the name matters more
         lv2.ModifyCol(2, w2)
         FitName()
-        pg.OnEvent("Escape", (*) => pg.Destroy())
+        pg.OnEvent("Escape", Close)
+        pg.OnEvent("Close", Close)
         pg.OnEvent("Size", Resize)
         pg.Show()
+        progWins[pg.Hwnd] := lv2
+
+        Close(*) {
+            progWins.Delete(pg.Hwnd)
+            pg.Destroy()
+        }
 
         Fill(*) {
             tokens := ParseFilter(ef.Value)
