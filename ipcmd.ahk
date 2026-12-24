@@ -1325,6 +1325,7 @@ RunUser(ip) {
     (
     $ErrorActionPreference = 'SilentlyContinue'
     query.exe user
+    Get-Process LogonUI | ForEach-Object { 'LOCK|' + $_.SessionId }      # lock screen is shown there
     'BOOT|{0:yyyyMMddHHmmss}' -f (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
     $x = '*[System[EventID=4624] and EventData[Data[@Name=''LogonType'']=''2'' or Data[@Name=''LogonType'']=''7'' or Data[@Name=''LogonType'']=''10'' or Data[@Name=''LogonType'']=''11'']]'
     $seen = @{}
@@ -1342,8 +1343,9 @@ RunUser(ip) {
 ; "query user" output: a header line (in the Windows language), then one line per
 ; session, the user name is the first word (">" marks the current session), the last
 ; column is the logon time. "LAST|user|type|time" lines: the last password entry.
-; Result: "ivanov (unlocked 23.12.2026 10:05)"; without a log entry - the session logon
-; time as that Windows writes it.
+; "LOCK|id": sessions where the lock screen is up. Result: "ivanov (locked, unlock
+; 23.12.2026 10:05)" - state now (active / locked / disconnected) and the last password
+; entry; without a log entry - the session logon time as that Windows writes it.
 UserResult(code, ip, &txt) {
     text := TakeOut("user", ip, "CP" DllCall("GetOEMCP", "uint"))   ; console code page
     ; a log entry older than the last boot is stale (e.g. logon auditing was turned off)
@@ -1351,20 +1353,30 @@ UserResult(code, ip, &txt) {
     boot := RegExMatch(text, "BOOT\|(\d{14})", &b) ? b[1] : ""
     Loop Parse text, "`n", "`r"
         if RegExMatch(A_LoopField, "^LAST\|([^|]+)\|(\d+)\|(\d{14})", &m) && (boot = "" || m[3] >= boot)
-            last[m[1]] := (m[2] = 2 ? "logon " : m[2] = 10 ? "RDP " : "unlocked ") FormatTime(m[3], "dd.MM.yyyy HH:mm")
+            last[m[1]] := (m[2] = 2 ? "logon " : m[2] = 10 ? "RDP " : "unlock ") FormatTime(m[3], "dd.MM.yyyy HH:mm")
+    locks := Map()                          ; sessions with the lock screen (LogonUI.exe) up
+    Loop Parse text, "`n", "`r"
+        if RegExMatch(A_LoopField, "^LOCK\|(\d+)", &m)
+            locks[m[1]] := true
     txt := "", seen := Map(), first := true
     Loop Parse text, "`n", "`r" {
-        if (line := Trim(A_LoopField, " >`t")) = "" || line ~= "^(LAST|BOOT)\|"
+        if (line := Trim(A_LoopField, " >`t")) = "" || line ~= "^(LAST|BOOT|LOCK)\|"
             continue
         if first {                          ; the header
             first := false
             continue
         }
-        name := StrSplit(line, [" ", "`t"])[1]
+        tok := StrSplit(RegExReplace(line, "\s+", " "), " ")
+        name := tok[1]
+        ; a session without a SESSIONNAME (the ID right after the user name) is disconnected
+        disc := tok.Length > 1 && IsInteger(tok[2])
+        id := disc ? tok[2] : tok.Length > 2 ? tok[3] : ""
+        st := disc ? "disconnected" : locks.Has(id) ? "locked" : "active"
         if last.Has(name)
-            t := " (" last[name] ")"
+            t := " (" st ", " last[name] ")"
         else
-            t := RegExMatch(line, "(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)\s*$", &m) ? " (logon " m[1] ")" : ""
+            t := RegExMatch(line, "(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)\s*$", &m)
+                ? " (" st ", logon " m[1] ")" : " (" st ")"
         if !seen.Has(name)
             seen[name] := true, txt .= (txt = "" ? "" : ", ") name t
     }

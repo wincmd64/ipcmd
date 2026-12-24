@@ -31,7 +31,7 @@ The **Mass get** menu collects information, **Mass commands** has Copy, Delete a
 
 | Command | What it does | How |
 |---|---|---|
-| Get logged-on user | Who is logged on (console / RDP) and the logon time | `query user` via PsExec |
+| Get logged-on user | Who is logged on (console / RDP), whether it is locked now (Win+L) and when they last typed the password: logon or unlock | `query user` and the Security log via PsExec |
 | Get Office logged-on | Office accounts (e-mail) of the users logged on now | PowerShell via PsExec |
 | Get free space | Free space on C: | `\\host\C$` |
 | Get uptime | Time since the last restart (Fast Startup aware) | PowerShell via PsExec |
