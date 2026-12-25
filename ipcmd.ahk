@@ -75,7 +75,7 @@ delDays  := Integer(IniRead(INI_FILE, "Settings", "DeleteDays", "3"))
 delRec   := IniRead(INI_FILE, "Settings", "DeleteSubfolders", "1") = "1" ; ... also in subfolders
 delSelf  := IniRead(INI_FILE, "Settings", "DeleteFolderItself", "0") = "1"  ; else only its content
 delTest  := IniRead(INI_FILE, "Settings", "DeleteTestRun", "0") = "1"      ; only count, delete nothing
-chkHist  := LoadHistory("CheckPath")         ; last 5 Check path / Run command, newest first
+chkHist  := LoadHistory("CheckPath")         ; last 5 Check path / Execute, newest first
 chkPath  := chkHist.Length ? chkHist[1] : ""
 msgText  := StrReplace(IniRead(INI_FILE, "Settings", "MessageText", ""), "\n", "`n")   ; "\n" = new line
 runHist  := LoadHistory("RunCommand")
@@ -162,7 +162,7 @@ mg.Add("Get &tasks", (*) => StartJob("tasks"))
 mg.Add("Get &MAC address", (*) => StartJob("mac"))
 mg.Add("Check &path...", (*) => CheckPathDialog())
 cmm := Menu()
-cmm.Add("&Run command...", (*) => CommandDialog())
+cmm.Add("&Execute...", (*) => CommandDialog())
 cmm.Add("&Copy...", (*) => CopyDialog())
 cmm.Add("&Delete...", (*) => DeleteDialog())
 cmm.Add("Send &message...", (*) => MessageDialog())
@@ -836,9 +836,13 @@ StartHidden(cmd) {
 }
 
 ; ===== DIALOGS: modal, owned by the main window =====
-NewDialog(title) {
+NewDialog(title, warn := false) {
     d := Gui("+Owner" g.Hwnd " -MinimizeBox", title)
     d.SetFont("s10", "Segoe UI")
+    if warn                                 ; yellow triangle instead of the script icon
+        for big, sm in Map(0, 49, 1, 11)    ; ICON_SMALL: SM_CXSMICON, ICON_BIG: SM_CXICON
+            SendMessage(0x80, big, DllCall("LoadImage", "Ptr", 0, "Ptr", 32515, "UInt", 1    ; WM_SETICON, IDI_WARNING
+                , "Int", SysGet(sm), "Int", SysGet(sm), "UInt", 0x8000, "Ptr"), d)           ; LR_SHARED
     return d
 }
 
@@ -895,7 +899,7 @@ LocalPathError(p) {
 
 ; ===== COPY =====
 ; First OK checks and shows what will be done, the second one starts.
-; The fields are remembered also on Cancel.
+; Cancel keeps the values of the last run (what was typed is dropped).
 CopyDialog() {
     if !CanStart()
         return
@@ -906,19 +910,22 @@ CopyDialog() {
     d.Add("Text", "y+12", "To (folder on each target computer, e.g. C:\Folder):")
     eDst := d.Add("Edit", "w520", copyDst)
     red := DialogButtons(d, Ok, Close, 3)
-    eSrc.OnEvent("Change", Disarm.Bind(red))
-    eDst.OnEvent("Change", Disarm.Bind(red))
-    chkSelf.OnEvent("Click", Disarm.Bind(red))
+    eSrc.OnEvent("Change", Changed)
+    eDst.OnEvent("Change", Changed)
+    chkSelf.OnEvent("Click", Changed)
+    Changed()
     RunDialog(d)
+
+    Changed(*) {                            ; OK is gray until both paths are typed
+        d["OK"].Enabled := Trim(eSrc.Value) != "" && Trim(eDst.Value) != ""
+        Disarm(red)
+    }
 
     Save() {
         global copySrc := Trim(eSrc.Value), copyDst := Trim(eDst.Value), copySelf := chkSelf.Value
     }
 
-    Close(*) {
-        Save()
-        CloseDialog(d)
-    }
+    Close(*) => CloseDialog(d)
 
     Ok(*) {
         Save()
@@ -968,12 +975,13 @@ CheckPathDialog() {
     ePath := d.Add("ComboBox", "w520", chkHist)     ; the last 5 paths
     ePath.Text := chkPath
     DialogButtons(d, Ok, Close)
+    ePath.OnEvent("Change", Changed)
+    Changed()
     RunDialog(d)
 
-    Close(*) {
-        global chkPath := Trim(ePath.Text)
-        CloseDialog(d)
-    }
+    Changed(*) => d["OK"].Enabled := Trim(ePath.Text) != ""   ; gray while empty
+
+    Close(*) => CloseDialog(d)
 
     Ok(*) {
         global chkPath := Trim(ePath.Text)
@@ -1049,7 +1057,7 @@ FocusFilter() {
 DeleteDialog() {
     if !CanStart()
         return
-    d := NewDialog("Delete")
+    d := NewDialog("Delete", true)
     d.Add("Link", , "Path on each target computer: a folder (everything inside it is deleted),`n"
         . "a file or a mask like C:\Folder\*.tmp (only that folder, no subfolders) - "
         . "<a>except protected</a>").OnEvent("Click", (*) => ShowProtected(d))
@@ -1074,6 +1082,7 @@ DeleteDialog() {
         eDays.Enabled := chkOlder.Value
         chkRec.Enabled := chkOlder.Value
         chkSelf.Enabled := !chkOlder.Value
+        d["OK"].Enabled := Trim(ePath.Value) != ""   ; gray while the path is empty
         Disarm(red)
     }
 
@@ -1083,10 +1092,7 @@ DeleteDialog() {
         global delRec := chkRec.Value, delTest := chkTest.Value, delSelf := chkSelf.Value
     }
 
-    Close(*) {
-        Save()
-        CloseDialog(d)
-    }
+    Close(*) => CloseDialog(d)
 
     Ok(*) {
         Save()
@@ -1268,10 +1274,7 @@ MessageDialog() {
         global msgText := Trim(t, " `n")
     }
 
-    Close(*) {
-        Save()
-        CloseDialog(d)
-    }
+    Close(*) => CloseDialog(d)
 
     Ok(*) {
         Save()
@@ -1297,13 +1300,13 @@ MessageResult(code, ip, &txt) {
     return code = 0
 }
 
-; Run command: any cmd.exe command on each computer as SYSTEM (like "Run CMD" by right
+; Execute: any cmd.exe command on each computer as SYSTEM (like "Run CMD" by right
 ; click), e.g. start /wait \\server\share\setup.exe /S. Result: its exit code;
 ; stopped after WORK_TIMEOUT.
 CommandDialog() {
     if !CanStart() || !EnsurePsExec()
         return
-    d := NewDialog("Run command")
+    d := NewDialog("Execute", true)
     d.Add("Text", , "Command for cmd.exe on each computer (as SYSTEM, up to " WORK_TIMEOUT // 60000 " min):")
     eCmd := d.Add("ComboBox", "w520", runHist)      ; the last 5 commands
     eCmd.Text := runCmd
@@ -1317,10 +1320,7 @@ CommandDialog() {
         Disarm(red)
     }
 
-    Close(*) {
-        global runCmd := Trim(eCmd.Text)
-        CloseDialog(d)
-    }
+    Close(*) => CloseDialog(d)
 
     Ok(*) {
         global runCmd := Trim(eCmd.Text)
@@ -2145,7 +2145,7 @@ MarkPsExecItems() {
     for name in ["Get &logged-on user", "Get &Office logged-on", "Get &uptime", "Get &build"]
         mg.SetIcon(name, dot)
     cmm.SetIcon("Send &message...", dot)
-    cmm.SetIcon("&Run command...", dot)
+    cmm.SetIcon("&Execute...", dot)
 }
 
 PsExecDot() {
@@ -2329,7 +2329,7 @@ LoadCustomCommands() {
 }
 
 ; Puts the current filter on top of the drop-down list (max 5, no duplicates)
-; History lists (filter, Check path, Run command): the last 5, newest first, in the ini
+; History lists (filter, Check path, Execute): the last 5, newest first, in the ini
 ; as <Key>1..<Key>5
 LoadHistory(key) {
     h := []

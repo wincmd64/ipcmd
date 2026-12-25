@@ -27,7 +27,7 @@ Part of a name or IP; `*` — any characters, comma — OR (`pc*, 10.0.5.`). Eve
 
 ## Mass commands
 
-The **Mass get** menu collects information, **Mass commands** has Run command, Copy, Delete and Send message. If several rows are selected, the commands (and Ping) work only on them. All of them start with a ping, each IP is processed once, the result goes to the **Mass Result** column (its header shows the finish time). Esc stops. Your own computer (marked "this PC") is skipped.
+The **Mass get** menu collects information, **Mass commands** has Execute, Copy, Delete and Send message. If several rows are selected, the commands (and Ping) work only on them. All of them start with a ping, each IP is processed once, the result goes to the **Mass Result** column (its header shows the finish time). Esc stops. Your own computer (marked "this PC") is skipped.
 
 | Command | What it does | How |
 |---|---|---|
@@ -41,7 +41,7 @@ The **Mass get** menu collects information, **Mass commands** has Run command, C
 | Check path | Whether a folder, a file or a mask (`C:\Folder\*.cer`) exists | `\\host\C$` |
 | Copy | A folder, its content, a file or a mask — to a folder on each computer | robocopy |
 | Delete | A folder's content, the folder itself, a file or a mask; optionally only older than N days. Has a test run, system folders are protected | PowerShell over `\\host\C$` |
-| Run command | Any `cmd` command on each computer as SYSTEM (e.g. `start /wait \\server\share\setup.exe /S`); the result is the exit code, 5 minute timeout | PsExec |
+| Execute | Any `cmd` command on each computer as SYSTEM (e.g. `start /wait \\server\share\setup.exe /S`); the result is the exit code, 5 minute timeout | PsExec |
 | Send message | A message to all users of the computer, shown for 6 hours | `msg.exe` via PsExec |
 
 ## Right-click menu
