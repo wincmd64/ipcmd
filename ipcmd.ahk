@@ -33,7 +33,8 @@ Command2=cmd.exe /c where /q edit.exe && edit.exe "\\%HostName%\C$\Windows\Syste
 Caption3=Run CMD
 Command3=cmd.exe /k %PsExec% -s \\%HostName% cmd
 )'
-if !FileExist(INI_FILE)                 ; UTF-16 file, so IniWrite keeps any characters
+firstRun := !FileExist(INI_FILE)        ; shows the disclaimer once, see after g.Show
+if firstRun                             ; UTF-16 file, so IniWrite keeps any characters
     FileAppend("[Settings]`r`n; CsvFile: relative to the script folder or a full path`r`n"
         . "CsvFile=report.csv`r`n`r`n" StrReplace(INI_CUSTOM_DEFAULT, "`n", "`r`n") "`r`n"
         , INI_FILE, "UTF-16")
@@ -69,7 +70,8 @@ lastMode := "ping"          ; mode of the last job, decides the wording of the s
 copySrc  := IniRead(INI_FILE, "Settings", "CopySrc", "")
 copyDst  := IniRead(INI_FILE, "Settings", "CopyDst", "")
 copySelf := IniRead(INI_FILE, "Settings", "CopySelf", "0") = "1"   ; copy the folder itself
-delPath  := IniRead(INI_FILE, "Settings", "DeletePath", "")
+delHist  := LoadHistory("DeletePath")        ; last 5 Delete paths, newest first
+delPath  := delHist.Length ? delHist[1] : ""
 delOlder := IniRead(INI_FILE, "Settings", "DeleteOlder", "0") = "1"     ; only files older than delDays
 delDays  := Integer(IniRead(INI_FILE, "Settings", "DeleteDays", "3"))
 delRec   := IniRead(INI_FILE, "Settings", "DeleteSubfolders", "1") = "1" ; ... also in subfolders
@@ -221,6 +223,11 @@ if argCsv = ""                          ; the filter of the last session fits on
     edFilter.Text := IniRead(INI_FILE, "Settings", "Filter", "")
 ApplyFilter()
 g.Show("w700 h600")
+if firstRun
+    MsgBox("IP Commander runs commands on many computers at once.`n`n"
+        . "You alone are responsible for what you run with it: check the command and the list "
+        . "of computers before you press OK. Use it at your own risk.`n`n"
+        . "This message will not be shown again.", "IP Commander", "Icon! Owner" g.Hwnd)
 edFilter.Focus()
 return
 
@@ -1061,7 +1068,8 @@ DeleteDialog() {
     d.Add("Link", , "Path on each target computer: a folder (everything inside it is deleted),`n"
         . "a file or a mask like C:\Folder\*.tmp (only that folder, no subfolders) - "
         . "<a>except protected</a>").OnEvent("Click", (*) => ShowProtected(d))
-    ePath := d.Add("Edit", "w520", delPath)
+    ePath := d.Add("ComboBox", "w520", delHist)     ; the last 5 paths
+    ePath.Text := delPath
     chkSelf := d.Add("CheckBox", "y+10 " (delSelf ? "Checked" : ""), "Delete the folder itself, not only its content")
     chkOlder := d.Add("CheckBox", "y+10 " (delOlder ? "Checked" : ""), "Only files older than")
     eDays := d.Add("Edit", "x+6 yp-3 w55 Number", delDays)
@@ -1082,12 +1090,12 @@ DeleteDialog() {
         eDays.Enabled := chkOlder.Value
         chkRec.Enabled := chkOlder.Value
         chkSelf.Enabled := !chkOlder.Value
-        d["OK"].Enabled := Trim(ePath.Value) != ""   ; gray while the path is empty
+        d["OK"].Enabled := Trim(ePath.Text) != ""    ; gray while the path is empty
         Disarm(red)
     }
 
     Save() {
-        global delPath := Trim(ePath.Value), delOlder := chkOlder.Value
+        global delPath := Trim(ePath.Text), delOlder := chkOlder.Value
         global delDays := IsInteger(eDays.Value) ? Integer(eDays.Value) : 0
         global delRec := chkRec.Value, delTest := chkTest.Value, delSelf := chkSelf.Value
     }
@@ -1103,6 +1111,7 @@ DeleteDialog() {
                 : "DELETE it (a folder: everything inside, the folder stays)")
                 . " on " CountText() "?`nThis cannot be undone.")
             return
+        PushHistory(delHist, delPath)
         CloseDialog(d)
         StartJob("delete")
     }
@@ -2296,7 +2305,7 @@ SaveSettings(*) {
         IniWrite(copySrc, INI_FILE, "Settings", "CopySrc")
         IniWrite(copyDst, INI_FILE, "Settings", "CopyDst")
         IniWrite(copySelf ? 1 : 0, INI_FILE, "Settings", "CopySelf")
-        IniWrite(delPath, INI_FILE, "Settings", "DeletePath")
+        SaveHistory(delHist, "DeletePath")
         IniWrite(delOlder ? 1 : 0, INI_FILE, "Settings", "DeleteOlder")
         IniWrite(delDays, INI_FILE, "Settings", "DeleteDays")
         IniWrite(delRec ? 1 : 0, INI_FILE, "Settings", "DeleteSubfolders")
@@ -2329,7 +2338,7 @@ LoadCustomCommands() {
 }
 
 ; Puts the current filter on top of the drop-down list (max 5, no duplicates)
-; History lists (filter, Check path, Execute): the last 5, newest first, in the ini
+; History lists (filter, Check path, Delete, Execute): the last 5, newest first, in the ini
 ; as <Key>1..<Key>5
 LoadHistory(key) {
     h := []
